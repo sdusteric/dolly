@@ -15,6 +15,7 @@ public struct TimelineView: View {
     @State private var drag: DragState?
     @State private var ghost: ClosedRange<Double>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dollyShot) private var shot
 
     struct DragState {
         var hit: TimelineHit
@@ -46,10 +47,22 @@ public struct TimelineView: View {
                 if let id = editor.selectedSpeed, let region = editor.speedRegion(id) {
                     SpeedBar(editor: editor, region: region)
                 } else {
-                    Text(TimelineHint.text(clicks: clickTimes.count, zooms: editor.take.zooms.count))
-                        .font(Theme.Font.meta)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.muted.color)
+                    let idle = editor.suggestedIdleSpeeds
+                    HStack(spacing: 12) {
+                        Text(TimelineHint.text(clicks: clickTimes.count, zooms: editor.take.zooms.count))
+                            .font(Theme.Font.meta)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.muted.color)
+                        Spacer(minLength: 8)
+                        if !idle.isEmpty, !shot {
+                            let label = idle.count == 1
+                                ? "Speed up 1 idle stretch (4×)"
+                                : "Speed up \(idle.count) idle stretches (4×)"
+                            Button(label) { editor.applyIdleSpeeds() }
+                                .buttonStyle(DollyButtonStyle())
+                                .help("Add 4× speed regions over pauses with no clicks, speech or pointer movement")
+                        }
+                    }
                 }
             }
             .frame(height: SpeedBar.height, alignment: .leading)

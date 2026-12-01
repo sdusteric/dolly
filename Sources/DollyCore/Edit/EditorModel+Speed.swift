@@ -63,6 +63,19 @@ extension EditorModel {
         if selectedSpeed == id { selection = nil }
     }
 
+    public var suggestedIdleSpeeds: [SpeedRegion] {
+        IdleSpeedDetector.suggest(for: take, pointer: pointer)
+    }
+
+    /// Adds speed-ups over every idle stretch in one undo step. Returns the number added.
+    @discardableResult
+    public func applyIdleSpeeds(_ speed: SpeedRegion.Speed = IdleSpeedDetector.defaultSpeed) -> Int {
+        let proposed = IdleSpeedDetector.suggest(for: take, pointer: pointer, speed: speed)
+        guard !proposed.isEmpty else { return 0 }
+        change { $0.speedRegions.append(contentsOf: proposed) }
+        return proposed.count
+    }
+
     /// Delete: whatever is selected on the timeline.
     public func removeSelected() {
         switch selection {
