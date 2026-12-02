@@ -166,6 +166,22 @@ public final class EditorModel {
     /// The stage's shape. Zooms stay as they are (spec 5.3).
     public func setShape(_ s: ShapePreset) { change { $0.shape = s } }
 
+    public var suggestedAutoReframe: [Zoom] {
+        AutoReframer.suggest(for: take, pointer: pointer)
+    }
+
+    /// Adds follow-pointer zooms across uncovered gaps for vertical or square shapes in one undo step.
+    @discardableResult
+    public func applyAutoReframe() -> Int {
+        let proposed = AutoReframer.suggest(for: take, pointer: pointer)
+        guard !proposed.isEmpty else { return 0 }
+        change {
+            $0.zooms.append(contentsOf: proposed)
+            $0.zooms.sort { $0.start < $1.start }
+        }
+        return proposed.count
+    }
+
     public func setBackdrop(_ b: Look.Background) { change { $0.look.background = b } }
 
     public func setCamera(_ body: (inout CameraTrack) -> Void) {
