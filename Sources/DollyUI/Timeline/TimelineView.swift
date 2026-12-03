@@ -46,6 +46,8 @@ public struct TimelineView: View {
             Group {
                 if let id = editor.selectedSpeed, let region = editor.speedRegion(id) {
                     SpeedBar(editor: editor, region: region)
+                } else if let id = editor.selectedRedaction, let region = editor.redaction(id) {
+                    RedactionBar(editor: editor, region: region)
                 } else {
                     let idle = editor.suggestedIdleSpeeds
                     HStack(spacing: 12) {
@@ -87,6 +89,13 @@ public struct TimelineView: View {
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
             PlayClock(editor: editor)
+            if !shot {
+                Button { editor.addRedaction(at: editor.playhead) } label: {
+                    Label("Blur", systemImage: "eye.slash")
+                }
+                .buttonStyle(DollyButtonStyle())
+                .help("Add a timed privacy blur box at the playhead (B)")
+            }
             Spacer()
             Text(PlatformLimits.lengthLine(editor.take.outputDuration))
                 .font(Theme.Font.body)
@@ -507,6 +516,60 @@ private struct SpeedBar: View {
         return switch region.speed {
         case .cut: "Removes \(length)"
         case .fast(let rate): "Plays \(length) in " + String(format: "%.1f s", region.length / rate)
+        }
+    }
+}
+
+/// Under the timeline while a privacy blur region is selected: time range, blur strength, end-time nudge, and Remove.
+private struct RedactionBar: View {
+    let editor: EditorModel
+    let region: RedactionRegion
+
+    enum Strength: Double, CaseIterable, Hashable {
+        case light = 14
+        case medium = 24
+        case strong = 40
+
+        var label: String {
+            switch self {
+            case .light: "Light"
+            case .medium: "Medium"
+            case .strong: "Strong"
+            }
+        }
+
+        static func nearest(to radius: Double) -> Strength {
+            if radius <= 18 { return .light }
+            if radius <= 32 { return .medium }
+            return .strong
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("Blur \(TimeText.clock(region.start)) to \(TimeText.clock(region.end))")
+                .font(Theme.Font.meta)
+                .monospacedDigit()
+                .foregroundStyle(Theme.muted.color)
+            StudioSegmented(
+                Strength.allCases,
+                selected: Strength.nearest(to: region.blurRadius),
+                label: \.label
+            ) { strength in
+                editor.setRedactionBlur(region.id, radius: strength.rawValue)
+            }
+            .fixedSize()
+            Button("-0.5s") {
+                editor.resizeRedaction(region.id, edge: .end, to: region.end - 0.5)
+            }
+            .buttonStyle(DollyButtonStyle())
+            Button("+0.5s") {
+                editor.resizeRedaction(region.id, edge: .end, to: region.end + 0.5)
+            }
+            .buttonStyle(DollyButtonStyle())
+            Spacer(minLength: 0)
+            Button("Remove") { editor.removeRedaction(region.id) }
+                .buttonStyle(DollyButtonStyle())
         }
     }
 }

@@ -58,6 +58,8 @@ public struct Take: Codable, Hashable, Identifiable, Sendable {
     public var systemAudioOffset: Double?
     /// Cuts and speed-ups; read and write `speedRegions`.
     public var speeds: [SpeedRegion]?
+    /// Timed privacy blur boxes; read and write `redactionRegions`.
+    public var redactions: [RedactionRegion]?
 
     public var currentShape: ShapePreset { shape ?? .wide16x9 }
 

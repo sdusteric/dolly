@@ -144,7 +144,7 @@ public enum PlayerItemFactory {
             timeRange: CMTimeRange(start: .zero, duration: asset.duration), trackID: asset.trackID,
             composer: FrameComposer.make(take: take, folder: folder, layout: layout, detail: renderScale),
             camera: camera, pointer: pointer, timeMap: asset.map, webcam: webcam, captions: take.captions,
-            renderScale: renderScale
+            redactions: take.redactionRegions, renderScale: renderScale
         )
         var configuration = AVVideoComposition.Configuration()
         configuration.customVideoCompositorClass = DollyCompositor.self

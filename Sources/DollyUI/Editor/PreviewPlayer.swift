@@ -43,6 +43,7 @@ public final class PreviewPlayer: PlaybackControlling {
         let take: Take
         let folder: URL?
         let recording: CGImage
+        let playhead: Double
         let scale: Double
     }
 
@@ -54,7 +55,8 @@ public final class PreviewPlayer: PlaybackControlling {
     public init() {
         aimRenderer = LatestOnly(work: { request in
             AimResult(image: StillRenderer.render(take: request.take, folder: request.folder, recording: request.recording,
-                                                  camera: nil, pointer: nil, ring: nil, scale: request.scale),
+                                                  camera: nil, pointer: nil, ring: nil, scale: request.scale,
+                                                  redactions: request.take.activeRedactions(at: request.playhead)),
                       takeID: request.take.id)
         }, deliver: { [weak self] result in
             // A still from the take that was open before never replaces this one's.
@@ -263,7 +265,7 @@ public final class PreviewPlayer: PlaybackControlling {
         // A smaller stage keeps the sharper still it has.
         if let last = aimRequested, last.inputs == key.inputs, last.frame == key.frame, last.scale >= key.scale { return }
         aimRequested = key
-        aimRenderer.submit(AimRequest(take: take, folder: folder, recording: recordingFrame, scale: scale))
+        aimRenderer.submit(AimRequest(take: take, folder: folder, recording: recordingFrame, playhead: editor.playhead, scale: scale))
     }
 
     /// The output at the playhead in every shape, for the export sheet's plates.

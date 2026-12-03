@@ -63,10 +63,12 @@ public struct FrameComposer: Sendable {
     public func compose(
         recording: CIImage, camera: CameraState, pointer: (point: CGPoint, shape: PointerShape)?,
         ring: (center: CGPoint, progress: Double)?, cameraFrame: CIImage? = nil,
-        cameraState: (track: CameraTrack, depthProgress: Double)? = nil, caption: String? = nil
+        cameraState: (track: CameraTrack, depthProgress: Double)? = nil, caption: String? = nil,
+        redactions: [RedactionRegion] = []
     ) -> CIImage {
         let rect = ci(layout.recordingRect)
-        let source = recording.transformed(by: CGAffineTransform(translationX: -recording.extent.minX, y: -recording.extent.minY))
+        var source = recording.transformed(by: CGAffineTransform(translationX: -recording.extent.minX, y: -recording.extent.minY))
+        source = Self.applyRedactions(redactions, to: source)
         let s = rect.width / max(source.extent.width, 1)
         let placed = source.transformed(by: CGAffineTransform(scaleX: s, y: s).concatenating(
             CGAffineTransform(translationX: rect.minX, y: rect.minY)))
@@ -126,6 +128,29 @@ public struct FrameComposer: Sendable {
                 .composited(over: out)
         }
         return out.cropped(to: canvasRect)
+    }
+
+    private static func applyRedactions(_ redactions: [RedactionRegion], to source: CIImage) -> CIImage {
+        guard !redactions.isEmpty, source.extent.width > 0, source.extent.height > 0 else { return source }
+        let srcW = source.extent.width
+        let srcH = source.extent.height
+        var current = source
+        for region in redactions {
+            let pixelRect = CGRect(
+                x: region.rect.minX * srcW,
+                y: srcH - (region.rect.minY + region.rect.height) * srcH,
+                width: region.rect.width * srcW,
+                height: region.rect.height * srcH
+            ).intersection(source.extent)
+            guard !pixelRect.isEmpty else { continue }
+            let sigma = max(8.0, region.blurRadius * (srcH / 1080.0))
+            let blurred = current
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: sigma)
+                .cropped(to: pixelRect)
+            current = blurred.composited(over: current)
+        }
+        return current
     }
 
     /// Where `text` draws as a caption, in canvas pixels, top-left origin. `camera` is the webcam

@@ -14,16 +14,18 @@ public enum StillRenderer {
     public static func render(
         take: Take, folder: URL? = nil, shape: ShapePreset? = nil, recording: CGImage, camera: CameraState?,
         pointer: (CGPoint, PointerShape)?, ring: (CGPoint, Double)?, cameraFrame: CGImage? = nil, at t: Double? = nil,
-        depthProgress: Double = 0, scale: Double = 1
+        depthProgress: Double = 0, scale: Double = 1, redactions: [RedactionRegion]? = nil
     ) -> CGImage? {
         let layout = ShapeLayout(shape: shape ?? take.currentShape, recordingSize: take.size, padding: take.look.padding)
         let composer = FrameComposer.make(take: take, folder: folder, layout: layout)
         let webcam = t.flatMap { t in take.camera.flatMap { $0.isVisible(at: t) ? $0 : nil } }
+        let effectiveRedactions = redactions ?? t.map { take.activeRedactions(at: $0) } ?? []
         let image = composer.compose(recording: CIImage(cgImage: recording), camera: camera ?? layout.rest,
                                      pointer: pointer.map { ($0.0, $0.1) }, ring: ring.map { ($0.0, $0.1) },
                                      cameraFrame: cameraFrame.map { CIImage(cgImage: $0) },
                                      cameraState: webcam.map { ($0, depthProgress) },
-                                     caption: t.flatMap { take.captions?.caption(at: $0)?.text })
+                                     caption: t.flatMap { take.captions?.caption(at: $0)?.text },
+                                     redactions: effectiveRedactions)
         let out = scale == 1 ? image : image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let size = CGSize(width: (layout.canvas.width * scale).rounded(), height: (layout.canvas.height * scale).rounded())
         return context.createCGImage(out, from: CGRect(origin: .zero, size: size),

@@ -17,9 +17,10 @@ public struct AimInputs: Hashable, Sendable {
     public let look: Look
     public let shape: ShapePreset
     public let size: CGSize
+    public let redactions: [RedactionRegion]
 
     public static func == (a: AimInputs, b: AimInputs) -> Bool {
-        a.look == b.look && a.shape == b.shape && a.size == b.size
+        a.look == b.look && a.shape == b.shape && a.size == b.size && a.redactions == b.redactions
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -27,6 +28,7 @@ public struct AimInputs: Hashable, Sendable {
         hasher.combine(shape)
         hasher.combine(size.width)
         hasher.combine(size.height)
+        hasher.combine(redactions)
     }
 }
 
@@ -36,5 +38,5 @@ extension Take {
                           speeds: speedRegions, systemAudioOffset: systemAudioOffset)
     }
 
-    public var aimInputs: AimInputs { AimInputs(look: look, shape: currentShape, size: size) }
+    public var aimInputs: AimInputs { AimInputs(look: look, shape: currentShape, size: size, redactions: redactionRegions) }
 }

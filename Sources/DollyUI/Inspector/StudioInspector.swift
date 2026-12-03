@@ -40,8 +40,8 @@ nonisolated public enum StudioInspectorModel {
         case .zoom: .zooms
         case .caption: .captions
         case .camera: .camera
-        // A cut's controls sit under the timeline; the inspector stays where it was.
-        case .speed, nil: previous
+        // A cut or redaction's controls sit under the timeline; the inspector stays where it was.
+        case .speed, .redaction, nil: previous
         }
     }
 

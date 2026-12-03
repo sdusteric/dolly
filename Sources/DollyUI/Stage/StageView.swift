@@ -59,6 +59,7 @@ public struct StageView: View {
                             }
                         } else if !isPlaying {
                             CameraDragOverlay(editor: editor, stageSize: size)
+                            RedactionOverlay(editor: editor, stageSize: size)
                         }
                     }
                     .frame(width: size.width, height: size.height)
@@ -92,10 +93,28 @@ public struct StageView: View {
         return CGSize(width: width, height: width / aspect)
     }
 
-    /// Arrows nudge the aim 1 pt (Shift 10), minus and equals change depth by 0.1 (spec 6.2).
+    /// Arrows nudge the aim 1 pt (Shift 10), or nudge a selected redaction box; minus and equals change zoom depth.
     private func handle(_ key: KeyPress) -> KeyPress.Result {
         if key.key == .escape, editor.selection != nil {
             editor.select(nil)
+            return .handled
+        }
+        if let id = editor.selectedRedaction {
+            if key.key == .delete || key.key == .deleteForward {
+                editor.removeRedaction(id)
+                return .handled
+            }
+            guard !isPlaying, let region = editor.redaction(id), region.isActive(at: editor.playhead) else {
+                return .ignored
+            }
+            let delta = key.modifiers.contains(.shift) ? 0.05 : 0.01
+            switch key.key {
+            case .leftArrow: editor.nudgeRedaction(id, dx: -delta, dy: 0)
+            case .rightArrow: editor.nudgeRedaction(id, dx: delta, dy: 0)
+            case .upArrow: editor.nudgeRedaction(id, dx: 0, dy: -delta)
+            case .downArrow: editor.nudgeRedaction(id, dx: 0, dy: delta)
+            default: return .ignored
+            }
             return .handled
         }
         guard let zoom = aimZoom else { return .ignored }

@@ -82,6 +82,7 @@ extension EditorModel {
         case .zoom(let id): remove(id)
         case .caption(let id): removeCaption(id)
         case .speed(let id): removeSpeed(id)
+        case .redaction(let id): removeRedaction(id)
         case .camera, nil: break
         }
     }

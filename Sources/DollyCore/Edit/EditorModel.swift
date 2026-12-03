@@ -8,7 +8,9 @@ import Observation
 public final class EditorModel {
     public enum Edge: Sendable { case start, end }
     /// What the stage, the timeline and the inspector have selected.
-    public enum Selection: Hashable, Sendable { case zoom(Zoom.ID), caption(Caption.ID), camera, speed(SpeedRegion.ID) }
+    public enum Selection: Hashable, Sendable {
+        case zoom(Zoom.ID), caption(Caption.ID), camera, speed(SpeedRegion.ID), redaction(RedactionRegion.ID)
+    }
 
     public static let minGap = 0.2
     public static let depthRange = 1.0...3.0
@@ -147,6 +149,7 @@ public final class EditorModel {
         guard TimeMap(trim: range, regions: take.speedRegions).duration >= Self.clipMinimum else { return }
         // During a drag, start from the zooms before it, so dragging back brings them back.
         let zooms = gestureStart?.zooms ?? take.zooms
+        let redactions = gestureStart?.redactionRegions ?? take.redactionRegions
         change { take in
             take.trim = range
             take.zooms = zooms.compactMap { z in
@@ -155,8 +158,15 @@ public final class EditorModel {
                 z.end = min(z.end, range.upperBound)
                 return z.length >= Self.minimumLength(z) - 1e-9 ? z : nil
             }
+            take.redactionRegions = redactions.compactMap { region in
+                var region = region
+                region.start = max(region.start, range.lowerBound)
+                region.end = min(region.end, range.upperBound)
+                return region.length >= Self.redactionMinimum - 1e-9 ? region : nil
+            }
         }
         if let s = selectedZoom, zoom(s) == nil { selection = nil }
+        if let s = selectedRedaction, redaction(s) == nil { selection = nil }
     }
 
     public func setLook(_ l: Look) { change { $0.look = l } }
@@ -392,6 +402,7 @@ public final class EditorModel {
         case .zoom(let id): next.zooms.contains { $0.id == id }
         case .caption(let id): next.captions?.items.contains { $0.id == id } ?? false
         case .speed(let id): next.speedRegions.contains { $0.id == id }
+        case .redaction(let id): next.redactionRegions.contains { $0.id == id }
         case .camera: next.camera != nil
         case nil: true
         }
