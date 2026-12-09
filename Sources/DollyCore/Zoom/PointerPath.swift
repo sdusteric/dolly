@@ -104,32 +104,28 @@ public struct PointerPath: Sendable {
         return (click.point, (t - click.t) / Self.ringLength)
     }
 
-    /// Time ranges (in take seconds) where the pointer moved more than `distanceThreshold` points
-    /// within a 0.25 s window.
+    /// Time ranges (in take seconds) where the pointer accumulated more than `distanceThreshold`
+    /// points of travel, preserving the anchor across 0.25 s buckets so slow continuous travel counts.
     public func motionIntervals(distanceThreshold: Double = 4.0) -> [ClosedRange<Double>] {
         guard !raw.isEmpty else { return [] }
         let bucketSize = max(1, Int((0.25 * Self.rate).rounded()))
         var intervals: [ClosedRange<Double>] = []
-        var previousPoint: CGPoint?
+        var anchor: CGPoint?
         var startIndex = 0
         while startIndex < raw.count {
             let endIndex = min(startIndex + bucketSize, raw.count)
-            var anchor: CGPoint?
-            var lastInBucket: CGPoint?
             var moved = false
             for i in startIndex..<endIndex {
                 guard let point = raw[i] else { continue }
-                if anchor == nil {
-                    anchor = point
-                    if let prev = previousPoint, hypot(point.x - prev.x, point.y - prev.y) > distanceThreshold {
+                if let currentAnchor = anchor {
+                    if hypot(point.x - currentAnchor.x, point.y - currentAnchor.y) > distanceThreshold {
                         moved = true
+                        anchor = point
                     }
-                } else if let anchor, hypot(point.x - anchor.x, point.y - anchor.y) > distanceThreshold {
-                    moved = true
+                } else {
+                    anchor = point
                 }
-                lastInBucket = point
             }
-            previousPoint = lastInBucket
             if moved {
                 let range = (Double(startIndex) / Self.rate)...(Double(endIndex) / Self.rate)
                 if let last = intervals.last, range.lowerBound <= last.upperBound + 1e-9 {

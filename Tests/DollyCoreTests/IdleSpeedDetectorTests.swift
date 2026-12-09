@@ -22,7 +22,6 @@ import Testing
         ])
 
         let suggested = IdleSpeedDetector.suggest(for: take, pointer: nil)
-        // Busy windows: [1.6, 5.4] and [11.6, 14.4]. Gaps >= 2.0 s: [5.4, 11.6] and [14.4, 20.0].
         #expect(suggested.count == 2)
         #expect(approx(suggested[0].start, 5.4))
         #expect(approx(suggested[0].end, 11.6))
@@ -33,7 +32,6 @@ import Testing
 
     @Test func pointerMovementPreventsIdleWhileStationaryAllowsIt() {
         let log = makeLog(presses: [], until: 12) { t in
-            // Move continuously during 3...6 s, hold still everywhere else.
             if t >= 3, t <= 6 {
                 return (Float(200 + (t - 3) * 100), 300)
             }
@@ -43,7 +41,6 @@ import Testing
         let take = sampleTake(duration: 12)
         let suggested = IdleSpeedDetector.suggest(for: take, pointer: path)
 
-        // Motion around 3...6 s with margin keeps 2.6...6.4 s out of speed suggestions.
         #expect(suggested.count == 2)
         #expect(suggested[0].start == 0)
         #expect(suggested[0].end <= 2.7)
@@ -70,7 +67,6 @@ import Testing
         #expect(editor.suggestedIdleSpeeds.isEmpty)
         #expect(editor.applyIdleSpeeds() == 0)
 
-        // Regions remain sorted and non-overlapping.
         let regions = editor.take.speedRegions
         for i in 1..<regions.count {
             #expect(regions[i - 1].end <= regions[i].start + 1e-9)
@@ -79,5 +75,18 @@ import Testing
         editor.undo()
         #expect(editor.take.speedRegions.count == existingCount)
         #expect(editor.suggestedIdleSpeeds.count == initialCount)
+    }
+
+    @Test func detectsSlowContinuousPointerMotionAndRejectsFullTakeCut() {
+        let slowLog = makeLog(presses: [], until: 10) { t in
+            (Float(100 + 15 * t), 300)
+        }
+        let slowPath = PointerPath(samples: slowLog, geometry: bigDisplay, clicks: [], recordingStartHost: 0, look: Look())
+        let take = sampleTake(duration: 10)
+        #expect(IdleSpeedDetector.suggest(for: take, pointer: slowPath).isEmpty)
+
+        let editor = EditorModel(take: take, pointer: nil)
+        #expect(editor.applyIdleSpeeds(.cut) == 0)
+        #expect(editor.take.speedRegions.isEmpty)
     }
 }

@@ -22,12 +22,22 @@ extension EditorModel {
     }
 
     @discardableResult
-    public func addRedaction(at t: Double, rect: CGRect = defaultRedactionRect, blurRadius: Double = 24) -> RedactionRegion.ID? {
+    public func addRedaction(
+        at t: Double,
+        rect: CGRect = defaultRedactionRect,
+        blurRadius: Double = RedactionRegion.defaultBlurRadius
+    ) -> RedactionRegion.ID? {
         addRedaction(from: t, to: t + Self.defaultRedactionLength, rect: rect, blurRadius: blurRadius)
     }
 
     @discardableResult
-    public func addRedaction(from t0: Double, to t1: Double, rect: CGRect, blurRadius: Double = 24) -> RedactionRegion.ID? {
+    public func addRedaction(
+        from t0: Double,
+        to t1: Double,
+        rect: CGRect,
+        blurRadius: Double = RedactionRegion.defaultBlurRadius
+    ) -> RedactionRegion.ID? {
+        guard t0.isFinite, t1.isFinite else { return nil }
         let trim = take.trim
         let start = max(min(t0, t1), trim.lowerBound)
         let end = min(max(t0, t1), trim.upperBound)
@@ -43,14 +53,17 @@ extension EditorModel {
     }
 
     public func setRedactionBlur(_ id: RedactionRegion.ID, radius: Double) {
+        guard radius.isFinite else { return }
         editRedaction(id) { region, _ in region.blurRadius = RedactionRegion.clampedBlur(radius) }
     }
 
     public func nudgeRedaction(_ id: RedactionRegion.ID, dx: Double, dy: Double) {
+        guard dx.isFinite, dy.isFinite else { return }
         editRedaction(id) { region, _ in region.rect = RedactionRegion.clampedRect(region.rect.offsetBy(dx: dx, dy: dy)) }
     }
 
     public func resizeRedaction(_ id: RedactionRegion.ID, edge: Edge, to t: Double) {
+        guard t.isFinite else { return }
         editRedaction(id) { region, trim in
             switch edge {
             case .start:
@@ -62,11 +75,14 @@ extension EditorModel {
     }
 
     public func moveRedaction(_ id: RedactionRegion.ID, by dt: Double) {
+        guard dt.isFinite else { return }
         editRedaction(id) { region, trim in
-            let length = region.length
-            let start = min(max(region.start + dt, trim.lowerBound), trim.upperBound - length)
+            let trimLength = max(trim.upperBound - trim.lowerBound, 0)
+            let length = min(max(region.length, Self.redactionMinimum), trimLength)
+            let maxStart = max(trim.lowerBound, trim.upperBound - length)
+            let start = min(max(region.start + dt, trim.lowerBound), maxStart)
             region.start = start
-            region.end = start + length
+            region.end = min(trim.upperBound, start + length)
         }
     }
 

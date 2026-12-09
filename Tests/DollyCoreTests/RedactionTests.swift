@@ -112,12 +112,29 @@ import Testing
         editor.undo()
         #expect(editor.take.redactionRegions.count == 1)
         editor.selectRedaction(id)
-        // Undo back before addition removes the region and clears selection automatically.
         editor.undo()
         editor.undo()
         editor.undo()
         editor.undo()
         #expect(editor.take.redactionRegions.isEmpty)
         #expect(editor.selectedRedaction == nil)
+    }
+
+    @Test func rejectsNaNAndKeepsOversizedMoveInsideTrim() throws {
+        let clamped = RedactionRegion.clampedRect(CGRect(x: .nan, y: 0.5, width: .nan, height: 0.2))
+        #expect(clamped.minX.isFinite && clamped.width.isFinite)
+        #expect(RedactionRegion.clampedBlur(.nan) == RedactionRegion.defaultBlurRadius)
+
+        var take = sampleTake(duration: 10)
+        let big = RedactionRegion(start: 1, end: 8, rect: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        take.redactionRegions = [big]
+        take.trim = 2.0...5.0
+        let editor = EditorModel(take: take, pointer: nil)
+        editor.moveRedaction(big.id, by: .nan)
+        editor.resizeRedaction(big.id, edge: .end, to: .nan)
+        editor.moveRedaction(big.id, by: 0.5)
+        let moved = try #require(editor.redaction(big.id))
+        #expect(moved.start >= 2.0 && moved.end <= 5.0)
+        _ = try JSONEncoder().encode(editor.take)
     }
 }

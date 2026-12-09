@@ -41,24 +41,28 @@ nonisolated public enum RedactionOverlayMath {
     }
 }
 
-/// Interactive timed privacy blur boxes shown over the stage while paused.
 struct RedactionOverlay: View {
     @Bindable var editor: EditorModel
     let stageSize: CGSize
     @State private var dragStart: (id: RedactionRegion.ID, rect: CGRect)?
+
+    private func activeViewRect(for take: Take, layout: ShapeLayout) -> CGRect {
+        guard !take.zooms.isEmpty else { return CGRect(origin: .zero, size: layout.canvas) }
+        let cameraPath = CameraPath(
+            zooms: take.zooms,
+            layout: layout,
+            pointer: editor.pointer.map { p in { @Sendable t in p.position(at: t) } },
+            duration: take.duration
+        )
+        return layout.viewRect(cameraPath.camera(at: editor.playhead))
+    }
 
     var body: some View {
         let take = editor.take
         let active = take.activeRedactions(at: editor.playhead)
         if !active.isEmpty {
             let layout = ShapeLayout(shape: take.currentShape, recordingSize: take.size, padding: take.look.padding)
-            let cameraPath = CameraPath(
-                zooms: take.zooms,
-                layout: layout,
-                pointer: editor.pointer.map { p in { @Sendable t in p.position(at: t) } },
-                duration: take.duration
-            )
-            let viewRect = layout.viewRect(cameraPath.camera(at: editor.playhead))
+            let viewRect = activeViewRect(for: take, layout: layout)
             let projectedRecording = RedactionOverlayMath.projectedRecordingRect(
                 recordingRect: layout.recordingRect,
                 viewRect: viewRect,

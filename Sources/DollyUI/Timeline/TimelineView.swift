@@ -95,6 +95,20 @@ public struct TimelineView: View {
                 }
                 .buttonStyle(DollyButtonStyle())
                 .help("Add a timed privacy blur box at the playhead (B)")
+                let blurRegions = editor.take.redactionRegions
+                if !blurRegions.isEmpty {
+                    Button(blurRegions.count == 1 ? "1 Blur" : "\(blurRegions.count) Blurs") {
+                        let nextIndex = editor.selectedRedaction
+                            .flatMap { id in blurRegions.firstIndex { $0.id == id } }
+                            .map { ($0 + 1) % blurRegions.count } ?? 0
+                        let target = blurRegions[nextIndex]
+                        let range = editor.take.trim
+                        editor.selectRedaction(target.id)
+                        editor.playhead = min(max(target.start, range.lowerBound), range.upperBound)
+                    }
+                    .buttonStyle(DollyButtonStyle())
+                    .help("Jump to and select the next timed privacy blur region")
+                }
             }
             Spacer()
             Text(PlatformLimits.lengthLine(editor.take.outputDuration))
@@ -271,7 +285,6 @@ public struct TimelineView: View {
         .accessibilityAction(named: "Remove") { editor.remove(zoom.id) }
     }
 
-    /// One caption on its lane: a sheet-colored chip with its words, ink-ringed when selected.
     private func chip(_ caption: Caption, index: Int, count: Int, layout: TimelineLayout) -> some View {
         let frame = layout.chip(for: caption)
         let selected = editor.selection == .caption(caption.id)
@@ -298,7 +311,6 @@ public struct TimelineView: View {
             .accessibilityAction(named: "Remove") { editor.removeCaption(caption.id) }
     }
 
-    /// One cut or speed-up on the Speed lane: a cut in the control tone, a speed-up in ink.
     private func speedView(_ region: SpeedRegion, index: Int, count: Int, layout: TimelineLayout) -> some View {
         let frame = layout.speedRect(for: region)
         let selected = editor.selectedSpeed == region.id
@@ -491,7 +503,6 @@ private struct PlayheadMark: View {
     }
 }
 
-/// Under the timeline while a cut or speed-up is selected: what it does, its speed, Remove.
 private struct SpeedBar: View {
     static let height: CGFloat = 30
     let editor: EditorModel
@@ -510,7 +521,6 @@ private struct SpeedBar: View {
         }
     }
 
-    /// "Removes 2.0 s" or "Plays 4.0 s in 1.0 s".
     nonisolated static func summary(_ region: SpeedRegion) -> String {
         let length = String(format: "%.1f s", region.length)
         return switch region.speed {
@@ -520,7 +530,6 @@ private struct SpeedBar: View {
     }
 }
 
-/// Under the timeline while a privacy blur region is selected: time range, blur strength, end-time nudge, and Remove.
 private struct RedactionBar: View {
     let editor: EditorModel
     let region: RedactionRegion
@@ -559,11 +568,19 @@ private struct RedactionBar: View {
                 editor.setRedactionBlur(region.id, radius: strength.rawValue)
             }
             .fixedSize()
-            Button("-0.5s") {
+            Button("Start -0.5s") {
+                editor.resizeRedaction(region.id, edge: .start, to: region.start - 0.5)
+            }
+            .buttonStyle(DollyButtonStyle())
+            Button("Start +0.5s") {
+                editor.resizeRedaction(region.id, edge: .start, to: region.start + 0.5)
+            }
+            .buttonStyle(DollyButtonStyle())
+            Button("End -0.5s") {
                 editor.resizeRedaction(region.id, edge: .end, to: region.end - 0.5)
             }
             .buttonStyle(DollyButtonStyle())
-            Button("+0.5s") {
+            Button("End +0.5s") {
                 editor.resizeRedaction(region.id, edge: .end, to: region.end + 0.5)
             }
             .buttonStyle(DollyButtonStyle())

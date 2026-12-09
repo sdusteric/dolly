@@ -32,26 +32,10 @@ public enum AutoReframer {
 
         let trim = take.trim
         let minLength = moveIn + moveOut + EditorModel.minGap
-        let existing = take.zooms
-            .filter { $0.end > trim.lowerBound + 1e-9 && $0.start < trim.upperBound - 1e-9 }
-            .sorted { $0.start < $1.start }
-
-        var gaps: [ClosedRange<Double>] = []
-        var cursor = trim.lowerBound
-        for zoom in existing {
-            let clampedStart = min(max(zoom.start, trim.lowerBound), trim.upperBound)
-            if clampedStart > cursor + 1e-9 {
-                gaps.append(cursor...clampedStart)
-            }
-            cursor = max(cursor, min(zoom.end, trim.upperBound))
-        }
-        if trim.upperBound > cursor + 1e-9 {
-            gaps.append(cursor...trim.upperBound)
-        }
+        let gaps = take.zooms.map { $0.start...$0.end }.uncoveredGaps(within: trim, minimumLength: minLength)
 
         let fallbackCenter = CGPoint(x: take.size.width / 2, y: take.size.height / 2)
-        return gaps.compactMap { gap in
-            guard gap.upperBound - gap.lowerBound >= minLength - 1e-9 else { return nil }
+        return gaps.map { gap in
             let raw = pointer.rawPosition(at: gap.lowerBound)
                 ?? pointer.position(at: gap.lowerBound)
                 ?? fallbackCenter
