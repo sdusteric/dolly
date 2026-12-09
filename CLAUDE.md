@@ -43,4 +43,4 @@ swift scripts/make-icon.swift out.png                  # the drawn app icon
 - No em dashes or en dashes anywhere. American spelling and plain words in user-visible copy.
 - Comments only for the non-obvious, one or two lines.
 - No `try!` in `Sources/`; no `try?` in `Sources/DollyCore/**/*Store*.swift`.
-- UI work: invoke `impeccable`, `design-taste-frontend`, `unslop` and `find-animation-opportunities`, and check motion against `../app-updates/docs/motion-gate.md` and spec section 10.6.
+- UI work: invoke `impeccable`, `unslop` and `find-animation-opportunities`, and check motion against `../app-updates/docs/motion-gate.md` and spec section 10.6.
