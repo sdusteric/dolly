@@ -27,6 +27,68 @@ import Testing
         #expect(e.take.speedRegions.first?.end == 10)
     }
 
+    @Test func cutAtVeryEndFallsBackBeforePlayhead() throws {
+        let e = editor()
+        e.addCut(at: 10)
+        let region = try #require(e.take.speedRegions.first)
+        #expect(region.start == 8 && region.end == 10 && region.speed == .cut)
+    }
+
+    @Test func cutFallbackRespectsNeighborBeforePlayhead() throws {
+        // Existing cut [6...9], playhead at 10 -> must cut [9...10], not fail.
+        let a = editor()
+        a.addSpeed(from: 6, to: 9, speed: .cut)
+        a.addCut(at: 10)
+        #expect(a.take.speedRegions.count == 2)
+        #expect(a.take.speedRegions.last?.start == 9 && a.take.speedRegions.last?.end == 10)
+
+        // Existing cut [8.5...9], playhead at 10 -> must cut [9...10], never [8...8.5].
+        let b = editor()
+        b.addSpeed(from: 8.5, to: 9, speed: .cut)
+        b.addCut(at: 10)
+        #expect(b.take.speedRegions.count == 2)
+        #expect(b.take.speedRegions.last?.start == 9 && b.take.speedRegions.last?.end == 10)
+    }
+
+    @Test func trimStartAndTrimEndClampPlayheadRefuseAllCutAndSupportUndo() {
+        let e = editor(duration: 10)
+        e.playhead = 1
+        #expect(e.canTrimStart(to: 3))
+        e.trimStart(to: 3)
+        #expect(e.take.trim == 3...10 && e.playhead == 3)
+
+        e.playhead = 9.5
+        #expect(e.canTrimEnd(to: 8))
+        e.trimEnd(to: 8)
+        #expect(e.take.trim == 3...8 && e.playhead == 8)
+
+        // Cannot trim past clipMinimum (rejected without pushing an undo step).
+        #expect(!e.canTrimStart(to: 7.9))
+        e.trimStart(to: 7.9)
+        #expect(e.take.trim == 3...8)
+
+        // Undo restores trim end, then trim start; redo reapplies trim start.
+        e.undo()
+        #expect(e.take.trim == 3...10)
+        e.undo()
+        #expect(e.take.trim == 0...10)
+        e.redo()
+        #expect(e.take.trim == 3...10)
+
+        // Trimming into an all-cut stretch must be refused rather than discarding the cut.
+        let cutTake = editor(duration: 10)
+        cutTake.addSpeed(from: 4, to: 10, speed: .cut)
+        #expect(!cutTake.canTrimStart(to: 4))
+        cutTake.trimStart(to: 4)
+        #expect(cutTake.take.trim == 0...10)
+
+        // Camera selection is not deletable; speed selection is.
+        cutTake.selection = .camera
+        #expect(!cutTake.canRemoveSelected)
+        cutTake.selection = .speed(cutTake.take.speedRegions[0].id)
+        #expect(cutTake.canRemoveSelected)
+    }
+
     @Test func addingIntoAnotherRegionDoesNothing() {
         let e = editor()
         e.addSpeed(from: 2, to: 6, speed: .fast(4))

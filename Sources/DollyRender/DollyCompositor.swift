@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import DollyCore
 import Foundation
+import ImageIO
 
 /// What the compositor needs for every frame of one composition. Immutable after init, so it is
 /// safe to hand to AVFoundation's render threads (the documented `@unchecked Sendable` boundary).
@@ -24,10 +25,13 @@ final class DollyInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     /// Output pixels per canvas pixel. The scale is applied after composing, and Core Image folds it
     /// into how it samples the recording, so a zoom keeps a Retina recording's own detail.
     let renderScale: Double
+    /// Source video track orientation from `AVAssetTrack.preferredTransform` (identity for Dolly recordings).
+    let sourceOrientation: CGImagePropertyOrientation
 
     init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, composer: FrameComposer, camera: CameraPath,
          pointer: PointerPath?, timeMap: TimeMap, webcam: (trackID: CMPersistentTrackID, track: CameraTrack)? = nil,
-         captions: CaptionTrack? = nil, redactions: [RedactionRegion], renderScale: Double = 1) {
+         captions: CaptionTrack? = nil, redactions: [RedactionRegion], renderScale: Double = 1,
+         sourceTransform: CGAffineTransform = .identity) {
         self.timeRange = timeRange
         self.trackID = trackID
         requiredSourceTrackIDs = [trackID, webcam?.trackID].compactMap { $0 }.map { NSNumber(value: $0) }
@@ -39,6 +43,7 @@ final class DollyInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         self.captions = captions
         self.redactions = redactions
         self.renderScale = renderScale
+        self.sourceOrientation = DollyCompositor.orientation(for: sourceTransform)
     }
 }
 
@@ -55,6 +60,28 @@ final class DollyCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
     ]
+
+    /// Maps an `AVAssetTrack.preferredTransform` (top-left coordinates) to the EXIF orientation
+    /// `CIImage.oriented(_:)` needs so rotated imported videos (e.g. iPhone portrait) render upright.
+    static func orientation(for transform: CGAffineTransform) -> CGImagePropertyOrientation {
+        let vals = [transform.a, transform.b, transform.c, transform.d]
+        guard vals.allSatisfy(\.isFinite) else { return .up }
+        let sx = hypot(transform.a, transform.b)
+        let sy = hypot(transform.c, transform.d)
+        guard sx > 1e-6, sy > 1e-6 else { return .up }
+        let a = Int((transform.a / sx).rounded()), b = Int((transform.b / sx).rounded())
+        let c = Int((transform.c / sy).rounded()), d = Int((transform.d / sy).rounded())
+        switch (a, b, c, d) {
+        case (0, 1, -1, 0): return .right
+        case (-1, 0, 0, -1): return .down
+        case (0, -1, 1, 0): return .left
+        case (-1, 0, 0, 1): return .upMirrored
+        case (1, 0, 0, -1): return .downMirrored
+        case (0, 1, 1, 0): return .leftMirrored
+        case (0, -1, -1, 0): return .rightMirrored
+        default: return .up
+        }
+    }
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
@@ -82,7 +109,8 @@ final class DollyCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let canvas = instruction.composer.layout.canvas
         let bounds = CGRect(x: 0, y: 0, width: canvas.width * r, height: canvas.height * r)
         source.withUnsafeBuffer { sourceBuffer in
-            let recording = CIImage(cvPixelBuffer: sourceBuffer)
+            let raw = CIImage(cvPixelBuffer: sourceBuffer)
+            let recording = instruction.sourceOrientation == .up ? raw : raw.oriented(instruction.sourceOrientation)
             let frame = { (cameraFrame: CIImage?) in
                 let composed = instruction.composer.compose(
                     recording: recording, camera: instruction.camera.camera(at: t),

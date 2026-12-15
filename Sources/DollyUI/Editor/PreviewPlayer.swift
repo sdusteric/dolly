@@ -295,6 +295,7 @@ public final class PreviewPlayer: PlaybackControlling {
     /// One recording frame, within a frame of `t`, no bigger than `maximumSize` when given.
     nonisolated private static func frame(of movie: URL, at t: Double, maximumSize: CGSize? = nil) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        generator.appliesPreferredTrackTransform = true
         if let maximumSize { generator.maximumSize = maximumSize }
         let tolerance = CMTime(value: 1, timescale: 60)
         generator.requestedTimeToleranceBefore = tolerance

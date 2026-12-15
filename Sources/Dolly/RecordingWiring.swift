@@ -304,6 +304,8 @@ final class RecordingWiring {
                 guard let rect, let screen else { return onChoiceEnded(false) }
                 begin(target: .area, displayID: screen.displayID, windowID: nil, rect: rect, scale: screen.backingScaleFactor)
             }
+        case .imported:
+            onChoiceEnded(false)
         }
     }
 

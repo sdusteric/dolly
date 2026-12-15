@@ -115,7 +115,7 @@ public struct RecordBar: View {
     /// A switch that reads as one: the device's name in ink with a filled symbol when on, muted with
     /// a slashed one when off, and a menu of devices beside it.
     private func deviceSwitch(_ name: String, symbol: String, on: Bool, options: [DeviceOption], selected: String?,
-                              toggle: @escaping () -> Void, choose: @escaping (String) -> Void) -> some View {
+                              toggle: @escaping () -> Void, choose: @escaping @MainActor (String) -> Void) -> some View {
         HStack(spacing: 0) {
             Button(action: toggle) {
                 HStack(spacing: 5) {
@@ -140,7 +140,7 @@ public struct RecordBar: View {
     }
 
     @ViewBuilder
-    private func deviceMenu(_ name: String, options: [DeviceOption], selected: String?, choose: @escaping (String) -> Void) -> some View {
+    private func deviceMenu(_ name: String, options: [DeviceOption], selected: String?, choose: @escaping @MainActor (String) -> Void) -> some View {
         let chevron = Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted.color)
         if shot || options.isEmpty {
             chevron.frame(width: 18, height: 26).opacity(options.isEmpty && !shot ? 0 : 1)

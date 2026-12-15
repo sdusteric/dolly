@@ -12,6 +12,7 @@ public enum TakeName {
         case .area, .display:
             // `windows` is front to back, so the first one under the recording is the one in view.
             windows.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) || rect.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        case .imported: nil
         }
         return window.flatMap { suggestion(app: $0.app, title: $0.title) }
     }
@@ -44,7 +45,7 @@ public enum TakeName {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private static func shortened(_ name: String) -> String {
+    public static func shortened(_ name: String) -> String {
         guard name.count > maxLength else { return name }
         let cut = name.prefix(maxLength - 1)
         let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut

@@ -28,7 +28,7 @@ final class CaptureRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     struct State {
         var session: AVCaptureSession?
         var writer: AVAssetWriter?
-        var input: AVAssetWriterInput?
+        var receiver: AVAssetWriterInput.SampleBufferReceiver?
         var first: CheckedContinuation<Double, any Error>?
         var lastHost: Double?
         var failed: (@Sendable (SideSourceFailure) -> Void)?
@@ -91,9 +91,8 @@ final class CaptureRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
             ])
         }
         session.commitConfiguration()
-        input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw RecordingSourceError.couldNotStart("writer") }
-        writer.add(input)
+        let receiver = writer.inputReceiver(for: input)
 
         let center = NotificationCenter.default
         let stopped: @Sendable (Notification) -> Void = { [weak self] _ in self?.giveOut(reason: "stopped") }
@@ -105,13 +104,13 @@ final class CaptureRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         withState {
             $0.session = session
             $0.writer = writer
-            $0.input = input
+            $0.receiver = receiver
             $0.failed = failed
             $0.observers = observers
         }
         let first = try await withCheckedThrowingContinuation { continuation in
             withState { $0.first = continuation }
-            queue.async { session.startRunning() }
+            queue.async { [weak self] in self?.withState { $0.session }?.startRunning() }
             queue.asyncAfter(deadline: .now() + Self.firstSampleTimeout) { [weak self] in
                 self?.withState { $0.first }.map { _ in self?.resumeFirst(with: .failure(RecordingSourceError.couldNotStart("no samples"))) }
             }
@@ -135,28 +134,31 @@ final class CaptureRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let (session, writer, input) = withState { ($0.session, $0.writer, $0.input) }
-        guard let session, let writer, let input else { return }
+        let (session, writer, receiver) = withState { ($0.session, $0.writer, $0.receiver) }
+        guard let session, let writer, let receiver else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let host = session.synchronizationClock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
         if writer.status == .unknown {
             // A first sample after `start` gave up (or after `stop`) writes nothing.
             guard withState({ $0.first != nil }) else { return }
-            guard writer.startWriting() else {
-                resumeFirst(with: .failure(writer.error ?? RecordingSourceError.couldNotStart("writer")))
+            do {
+                try writer.start()
+            } catch {
+                resumeFirst(with: .failure(error))
                 return
             }
             writer.startSession(atSourceTime: pts)
             resumeFirst(with: .success(host.seconds))
         }
         guard writer.status == .writing else { return giveOut(reason: "writer") }
-        if input.isReadyForMoreMediaData, input.append(sampleBuffer) {
+        nonisolated(unsafe) let buffer = sampleBuffer
+        if (try? receiver.appendImmediately(CMReadySampleBuffer(unsafeBuffer: buffer))) == true {
             withState { $0.lastHost = host.seconds }
         }
     }
 
     /// Stops the device and closes the file. The writer is taken out of `state` and finished on
-    /// `queue`, the delegate's queue, so no sample can be appended after `markAsFinished`.
+    /// `queue`, the delegate's queue, so no sample can be appended after `finish`.
     func stop() async throws {
         let observers = withState { s in
             defer {
@@ -170,17 +172,17 @@ final class CaptureRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDeleg
         let writer: AVAssetWriter? = await withCheckedContinuation { done in
             queue.async { [weak self] in
                 guard let self else { return done.resume(returning: nil) }
-                let (session, writer, input) = withState { s in
+                let (session, writer, receiver) = withState { s in
                     defer {
                         s.session = nil
                         s.writer = nil
-                        s.input = nil
+                        s.receiver = nil
                     }
-                    return (s.session, s.writer, s.input)
+                    return (s.session, s.writer, s.receiver)
                 }
                 session?.stopRunning()
-                guard let writer, let input, writer.status == .writing else { return done.resume(returning: nil) }
-                input.markAsFinished()
+                guard let writer, let receiver, writer.status == .writing else { return done.resume(returning: nil) }
+                receiver.finish()
                 done.resume(returning: writer)
             }
         }

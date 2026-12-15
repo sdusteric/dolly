@@ -8,6 +8,7 @@ nonisolated public enum TakeFacts {
         case .window: "Window"
         case .area: "Area"
         case .display: "Display"
+        case .imported: "Video"
         }
         let time = take.created.formatted(.dateTime.hour().minute())
         let day: String
@@ -18,7 +19,9 @@ nonisolated public enum TakeFacts {
         } else {
             day = take.created.formatted(.dateTime.month(.abbreviated).day())
         }
-        return "\(kind), \(Int(take.size.width)) × \(Int(take.size.height)) pt, \(take.fps) fps, recorded \(day)"
+        let unit = take.target == .imported ? "px" : "pt"
+        let verb = take.target == .imported ? "imported" : "recorded"
+        return "\(kind), \(Int(take.size.width)) × \(Int(take.size.height)) \(unit), \(take.fps) fps, \(verb) \(day)"
     }
 }
 
@@ -30,6 +33,7 @@ struct ToolbarView: View {
     let recordShortcut: String
     let canExport: Bool
     let showsWindowControls: Bool
+    let importVideo: () -> Void
     let record: () -> Void
     let export: () -> Void
 
@@ -52,14 +56,22 @@ struct ToolbarView: View {
                 Text(facts).font(Theme.Font.body).monospacedDigit().foregroundStyle(Theme.muted.color).lineLimit(1)
             }
             Spacer(minLength: 16)
+            Button(action: importVideo) {
+                HStack(spacing: 6) { Text("Import"); ShortcutHint(text: "⌘O") }
+            }
+            .buttonStyle(DollyButtonStyle())
+            .fixedSize()
+            .help("Import a \(TakeImporter.supportedFormatsText) video file to edit")
             Button(action: record) {
                 HStack(spacing: 6) { RecordDot(); Text("Record"); ShortcutHint(text: recordShortcut) }
             }
             .buttonStyle(DollyButtonStyle())
+            .fixedSize()
             Button(action: export) {
                 HStack(spacing: 6) { Text("Export"); ShortcutHint(text: "⌘E") }
             }
             .buttonStyle(DollyButtonStyle(kind: .primary))
+            .fixedSize()
             .disabled(!canExport)
             .opacity(canExport ? 1 : 0.4)
         }
@@ -84,7 +96,7 @@ private struct TakeTitleField: View {
             } else {
                 TextField("Take name", text: $text)
                     .textFieldStyle(.plain)
-                    .fixedSize()
+                    .frame(maxWidth: 300, alignment: .leading)
                     .focused($editing)
                     .onAppear { text = title }
                     .onChange(of: title) { text = title }

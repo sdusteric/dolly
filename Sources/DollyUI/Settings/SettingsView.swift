@@ -180,7 +180,7 @@ public struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private func toggle(_ on: Bool, set: @escaping (Bool) -> Void) -> some View {
+    @ViewBuilder private func toggle(_ on: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
         if shot {
             ShotControls.toggle(on)
         } else {

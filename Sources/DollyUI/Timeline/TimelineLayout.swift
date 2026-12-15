@@ -21,9 +21,9 @@ nonisolated public enum TimelineHit: Hashable, Sendable {
 }
 
 /// Where everything sits on the timeline's lanes (spec 6.3). x is measured from the start of the
-/// track area (after the 64 pt lane names); y from the top of the ruler.
+/// track area (after the 80 pt lane names); y from the top of the ruler.
 nonisolated public struct TimelineLayout: Sendable {
-    public static let labelColumn: CGFloat = 64
+    public static let labelColumn: CGFloat = 80
     public static let ruler = CGRect(x: 0, y: 0, width: 0, height: 18)
     public static let videoLane = CGRect(x: 0, y: 24, width: 0, height: 44)
     /// Cuts and speed-ups, under the video they change.

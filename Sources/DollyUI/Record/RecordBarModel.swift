@@ -74,6 +74,7 @@ nonisolated public struct RecordBarModel: Sendable {
         case .window: "Window"
         case .area: "Area"
         case .display: "Display"
+        case .imported: "Imported"
         }
     }
 

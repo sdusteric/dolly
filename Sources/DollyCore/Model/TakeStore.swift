@@ -48,7 +48,11 @@ public final class TakeStore: Sendable {
     public struct FolderGone: Error, Sendable, Hashable {}
 
     public func save(_ take: Take) throws {
-        let folder = folder(for: take.id)
+        try save(take, in: folder(for: take.id))
+    }
+
+    /// Saves `take.json` into `folder` (used directly for hidden staging before atomic publish).
+    public func save(_ take: Take, in folder: URL) throws {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false), isDirectory: &isDirectory),
               isDirectory.boolValue else { throw FolderGone() }

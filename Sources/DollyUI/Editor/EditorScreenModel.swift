@@ -12,8 +12,11 @@ public final class EditorScreenModel {
     public var recordShortcut: String
     /// The sidebar row whose name is being edited in place.
     public var renaming: URL?
+    public var isImporting = false
     @ObservationIgnored public var posters: [UUID: Image] = [:]
     @ObservationIgnored public var onRecord: () -> Void = {}
+    @ObservationIgnored public var onImport: () -> Void = {}
+    @ObservationIgnored public var onImportURLs: ([URL]) -> Void = { _ in }
     @ObservationIgnored public var onExport: () -> Void = {}
     @ObservationIgnored public var onSelect: (TakeEntry) -> Void = { _ in }
     @ObservationIgnored public var onRename: (TakeEntry, String) -> Void = { _, _ in }

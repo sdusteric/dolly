@@ -25,7 +25,6 @@ public final class MasterWriter {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             ],
         ])
-        input.expectsMediaDataInRealTime = realTime
         guard writer.canAdd(input) else { throw RecordingSourceError.couldNotStart("cannot add the video input") }
         video = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: CVPixelBufferCreationAttributes(
             pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
@@ -69,7 +68,7 @@ public final class MasterWriter {
 /// Plain frames for tests and fakes.
 public enum SyntheticFrames {
     public static func solid(width: Int, height: Int, shade: UInt8) throws -> CVReadOnlyPixelBuffer {
-        var buffer = try CVMutablePixelBuffer(CVPixelBufferCreationAttributes(
+        let buffer = try CVMutablePixelBuffer(CVPixelBufferCreationAttributes(
             pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA), size: CVImageSize(width: width, height: height)
         ))
         buffer.withUnsafeBuffer { pixel in

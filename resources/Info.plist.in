@@ -22,6 +22,22 @@
   <key>NSCameraUsageDescription</key><string>Dolly records your camera only when the Camera switch is on.</string>
   <key>NSMicrophoneUsageDescription</key><string>Dolly records your microphone only when the Microphone switch is on.</string>
 
+  <!-- Video files Dolly can open via Finder "Open With" or Dock drops (Alternate rank never steals default). -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Video File</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.apple.quicktime-movie</string>
+        <string>public.mpeg-4</string>
+        <string>com.apple.m4v-video</string>
+      </array>
+    </dict>
+  </array>
+
   <!-- Shelf quick actions (spec section 3): dolly://<action>, allowlisted in DollyURL. -->
   <key>CFBundleURLTypes</key>
   <array>

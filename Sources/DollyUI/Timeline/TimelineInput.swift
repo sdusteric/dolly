@@ -9,7 +9,7 @@ public protocol PlaybackControlling: AnyObject {
 }
 
 nonisolated public enum TimelineAction: Hashable, Sendable {
-    case addZoom, addCaption, addCut, addRedaction, removeSelected, selectNext, togglePlay, undo, redo
+    case addZoom, addCaption, addCut, addRedaction, trimStart, trimEnd, removeSelected, selectNext, togglePlay, undo, redo
     /// nil is one frame forward or back by the key; the sign comes from the key.
     case step(seconds: Double?)
     case stepBack
@@ -25,6 +25,8 @@ public enum TimelineInput {
         case "c", "C": return command ? nil : .addCaption
         case "x", "X": return command ? nil : .addCut
         case "b", "B": return command ? nil : .addRedaction
+        case "[": return command ? nil : .trimStart
+        case "]": return command ? nil : .trimEnd
         case .delete, .deleteForward: return .removeSelected
         case .tab: return .selectNext
         case " ", .space: return .togglePlay
@@ -46,6 +48,8 @@ public enum TimelineInput {
         case .addCaption: editor.addCaption(at: editor.playhead)
         case .addCut: editor.addCut(at: editor.playhead)
         case .addRedaction: editor.addRedaction(at: editor.playhead)
+        case .trimStart: editor.trimStart(to: editor.playhead)
+        case .trimEnd: editor.trimEnd(to: editor.playhead)
         case .removeSelected: editor.removeSelected()
         case .selectNext: editor.selectNext()
         case .togglePlay: playback?.togglePlay()

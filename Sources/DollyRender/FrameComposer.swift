@@ -69,8 +69,9 @@ public struct FrameComposer: Sendable {
         let rect = ci(layout.recordingRect)
         var source = recording.transformed(by: CGAffineTransform(translationX: -recording.extent.minX, y: -recording.extent.minY))
         source = Self.applyRedactions(redactions, to: source)
-        let s = rect.width / max(source.extent.width, 1)
-        let placed = source.transformed(by: CGAffineTransform(scaleX: s, y: s).concatenating(
+        let sx = rect.width / max(source.extent.width, 1)
+        let sy = rect.height / max(source.extent.height, 1)
+        let placed = source.transformed(by: CGAffineTransform(scaleX: sx, y: sy).concatenating(
             CGAffineTransform(translationX: rect.minX, y: rect.minY)))
 
         let radius = look.corners * k

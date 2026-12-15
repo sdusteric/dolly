@@ -26,7 +26,7 @@ public final class LiveRecordingSource: NSObject, RecordingSource, SCStreamOutpu
         var end: Double?
         /// system.m4a, when the plan records system audio. A failure here drops the sound, never the take.
         var audioWriter: AVAssetWriter?
-        var audioInput: AVAssetWriterInput?
+        var audioReceiver: AVAssetWriterInput.SampleBufferReceiver?
         var audioFirst: Double?
     }
 
@@ -91,7 +91,7 @@ public final class LiveRecordingSource: NSObject, RecordingSource, SCStreamOutpu
         let sound = plan.systemAudio ? Self.audioWriter(beside: movieURL) : nil
         lock.withLock {
             state = State(stream: stream, continuation: continuation, consumer: consumer, events: events, fps: plan.fps,
-                          audioWriter: sound?.writer, audioInput: sound?.input)
+                          audioWriter: sound?.writer, audioReceiver: sound?.receiver)
         }
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
@@ -125,36 +125,34 @@ public final class LiveRecordingSource: NSObject, RecordingSource, SCStreamOutpu
     }
 
     /// AAC at 48 kHz stereo into system.m4a beside the movie, or nil when the writer cannot start.
-    static func audioWriter(beside movieURL: URL) -> (writer: AVAssetWriter, input: AVAssetWriterInput)? {
+    static func audioWriter(beside movieURL: URL) -> (writer: AVAssetWriter, receiver: AVAssetWriterInput.SampleBufferReceiver)? {
         let url = movieURL.deletingLastPathComponent().appending(path: TakeStore.systemAudioName)
         try? FileManager.default.removeItem(at: url)
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else { return nil }
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000,
         ])
-        input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { return nil }
-        writer.add(input)
-        return (writer, input)
+        return (writer, writer.inputReceiver(for: input))
     }
 
-    /// Closes system.m4a on the audio queue, so no sample lands after `markAsFinished`. Returns the
+    /// Closes system.m4a on the audio queue, so no sample lands after `finish`. Returns the
     /// host time of its first sample, or nil (and no file) when nothing was written.
     private func finishAudio() async -> Double? {
         let writer: AVAssetWriter? = await withCheckedContinuation { done in
             audioQueue.async { [self] in
-                let (writer, input) = lock.withLock {
+                let (writer, receiver) = lock.withLock {
                     defer {
                         state.audioWriter = nil
-                        state.audioInput = nil
+                        state.audioReceiver = nil
                     }
-                    return (state.audioWriter, state.audioInput)
+                    return (state.audioWriter, state.audioReceiver)
                 }
-                guard let writer, let input, writer.status == .writing else {
+                guard let writer, let receiver, writer.status == .writing else {
                     if let writer { try? FileManager.default.removeItem(at: writer.outputURL) }
                     return done.resume(returning: nil)
                 }
-                input.markAsFinished()
+                receiver.finish()
                 done.resume(returning: writer)
             }
         }
@@ -187,16 +185,21 @@ public final class LiveRecordingSource: NSObject, RecordingSource, SCStreamOutpu
     /// On `audioQueue`. Sample times are on the host clock, like the screen's.
     private func appendAudio(_ sampleBuffer: CMSampleBuffer) {
         guard sampleBuffer.isValid else { return }
-        let (writer, input) = lock.withLock { (state.audioWriter, state.audioInput) }
-        guard let writer, let input else { return }
+        let (writer, receiver) = lock.withLock { (state.audioWriter, state.audioReceiver) }
+        guard let writer, let receiver else { return }
         let pts = sampleBuffer.presentationTimeStamp
         if writer.status == .unknown {
-            guard writer.startWriting() else { return }
+            do {
+                try writer.start()
+            } catch {
+                return
+            }
             writer.startSession(atSourceTime: pts)
             lock.withLock { state.audioFirst = pts.seconds }
         }
-        guard writer.status == .writing, input.isReadyForMoreMediaData else { return }
-        input.append(sampleBuffer)
+        guard writer.status == .writing else { return }
+        nonisolated(unsafe) let buffer = sampleBuffer
+        _ = try? receiver.appendImmediately(CMReadySampleBuffer(unsafeBuffer: buffer))
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: any Error) {

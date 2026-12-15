@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public enum TargetKind: String, Codable, Sendable { case window, area, display }
+public enum TargetKind: String, Codable, Sendable { case window, area, display, imported }
 
 public struct PixelSize: Codable, Hashable, Sendable {
     public var width: Int

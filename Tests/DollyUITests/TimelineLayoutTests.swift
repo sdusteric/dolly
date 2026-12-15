@@ -141,5 +141,26 @@ import Testing
     @Test func xAddsACut() {
         #expect(TimelineInput.action(key: "x", shift: false, command: false) == .addCut)
         #expect(TimelineInput.action(key: "x", shift: false, command: true) == nil)
+        #expect(TimelineInput.action(key: "[", shift: false, command: false) == .trimStart)
+        #expect(TimelineInput.action(key: "[", shift: false, command: true) == nil)
+        #expect(TimelineInput.action(key: "]", shift: false, command: false) == .trimEnd)
+        #expect(TimelineInput.action(key: "]", shift: false, command: true) == nil)
+    }
+
+    @MainActor @Test func bracketKeysTrimTake() {
+        let take = SyntheticTake.shelfDemo()
+        let m = EditorModel(take: take, pointer: nil)
+        m.playhead = 5
+        TimelineInput.apply(.trimStart, to: m, playback: nil)
+        #expect(m.take.trim.lowerBound == 5)
+        m.playhead = 30
+        TimelineInput.apply(.trimEnd, to: m, playback: nil)
+        #expect(m.take.trim.upperBound == 30)
+    }
+
+    @Test func importedTakeFactsLineUsesVideoLabel() {
+        let take = Take(name: "Clip", target: .imported, size: CGSize(width: 1920, height: 1080), pixelScale: 1, fps: 30, duration: 12)
+        let line = TakeFacts.line(take)
+        #expect(line.hasPrefix("Video, 1920 × 1080 px, 30 fps, imported "))
     }
 }

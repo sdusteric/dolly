@@ -16,6 +16,7 @@ public enum PlayerItemFactory {
         let webcamID: CMPersistentTrackID?
         public let map: TimeMap
         let duration: CMTime
+        let sourceTransform: CGAffineTransform
     }
 
     public static func composition(
@@ -32,6 +33,7 @@ public enum PlayerItemFactory {
             throw CocoaError(.fileReadCorruptFile)
         }
         let sourceDuration = try await source.load(.duration).seconds
+        let preferredTransform = try await video.load(.preferredTransform)
         let start = max(take.trim.lowerBound, 0)
         let end = max(min(take.trim.upperBound, sourceDuration), start)
         let map = TimeMap(trim: start...end, regions: take.speedRegions)
@@ -79,7 +81,7 @@ public enum PlayerItemFactory {
             cursor = CMTimeAdd(cursor, piece.rate != 1 ? length : range.duration)
         }
         return TakeAsset(asset: composition, inputs: take.compositionInputs, trackID: track.trackID, webcamID: webcamTrack?.trackID,
-                         map: map, duration: cursor)
+                         map: map, duration: cursor, sourceTransform: preferredTransform)
     }
 
     static func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
@@ -144,7 +146,7 @@ public enum PlayerItemFactory {
             timeRange: CMTimeRange(start: .zero, duration: asset.duration), trackID: asset.trackID,
             composer: FrameComposer.make(take: take, folder: folder, layout: layout, detail: renderScale),
             camera: camera, pointer: pointer, timeMap: asset.map, webcam: webcam, captions: take.captions,
-            redactions: take.redactionRegions, renderScale: renderScale
+            redactions: take.redactionRegions, renderScale: renderScale, sourceTransform: asset.sourceTransform
         )
         var configuration = AVVideoComposition.Configuration()
         configuration.customVideoCompositorClass = DollyCompositor.self

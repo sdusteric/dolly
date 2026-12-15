@@ -6,6 +6,7 @@ import DollySystem
 import DollyUI
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The editor window and everything it shows (spec 6): takes from the store, the preview player,
 /// the Aim mode frame, saving edits, the export sheet and the Shelf status. Owned by the app
@@ -28,6 +29,8 @@ final class EditorController: NSObject, NSWindowDelegate {
     private let filmstrip = Filmstrip()
     private var filmstripTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var importTask: Task<Void, Never>?
+    private var pendingImportURLs: [URL] = []
     private var reloadNumber = 0
     var shelfNumber = 0
     weak var exportModel: ExportSheetModel?
@@ -48,6 +51,8 @@ final class EditorController: NSObject, NSWindowDelegate {
         studio.window = { [weak self] in self?.window }
         studio.backdropChanged = { [weak self] in self?.preview.takeChanged() }
         screen.onRecord = { [weak self] in self?.onRecord() }
+        screen.onImport = { [weak self] in self?.chooseVideoToImport() }
+        screen.onImportURLs = { [weak self] urls in self?.importVideos(urls) }
         screen.onExport = { [weak self] in self?.showExport() }
         screen.onSelect = { [weak self] entry in self?.open(entry) }
         screen.onRename = { [weak self] entry, name in self?.rename(entry, to: name) }
@@ -55,10 +60,13 @@ final class EditorController: NSObject, NSWindowDelegate {
         screen.onTrash = { [weak self] entry in self?.trash(entry) }
         refreshTakes()
         Exporter.sweepScratch(in: exportsFolder)
+        TakeImporter.sweepStaging(in: paths.takesFolder)
     }
 
     var editor: EditorModel? { screen.editor }
     var folder: URL? { session.folder }
+    var isImporting: Bool { importTask != nil }
+    var canImport: Bool { !isExporting && window?.attachedSheet == nil }
 
     // MARK: Window
 
@@ -333,6 +341,7 @@ final class EditorController: NSObject, NSWindowDelegate {
     /// Square stills cut from the middle of each frame, small enough for a timeline tile.
     nonisolated private static func stills(of movie: URL, at times: [Double]) async -> [CGImage] {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 240, height: 240)
         let tolerance = CMTime(value: 1, timescale: 4)
         generator.requestedTimeToleranceBefore = tolerance
@@ -486,12 +495,136 @@ final class EditorController: NSObject, NSWindowDelegate {
         }
     }
 
+    // MARK: Import video
+
+    func chooseVideoToImport() {
+        showWindow()
+        guard canImport, let window else {
+            NSSound.beep()
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType.quickTimeMovie, UTType.mpeg4Movie, UTType(filenameExtension: "m4v")].compactMap { $0 }
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Import"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            MainActor.assumeIsolated { self?.importVideos(urls) }
+        }
+    }
+
+    func importVideos(_ urls: [URL]) {
+        let fileURLs = urls.filter(\.isFileURL)
+        guard !fileURLs.isEmpty else { return }
+        guard canImport else {
+            NSSound.beep()
+            return
+        }
+        showWindow()
+        pendingImportURLs.append(contentsOf: fileURLs)
+        guard importTask == nil else { return }
+        screen.isImporting = true
+        let store = store
+        let defaultLook = settings.defaultLook
+        importTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.screen.isImporting = false
+                self.importTask = nil
+                self.pendingImportURLs.removeAll()
+            }
+            var usedNames = Set(store.list().compactMap { entry -> String? in
+                if case .ok(let take, _) = entry { return take.name }
+                return nil
+            })
+            var lastFolder: URL?
+            var failures: [(name: String, message: String)] = []
+            while !self.pendingImportURLs.isEmpty {
+                if Task.isCancelled { break }
+                let url = self.pendingImportURLs.removeFirst()
+                do {
+                    let take = try await TakeImporter.importVideo(
+                        from: url,
+                        into: store,
+                        defaultLook: defaultLook,
+                        usedNames: usedNames
+                    )
+                    usedNames.insert(take.name)
+                    let folder = store.folder(for: take.id)
+                    await self.makePoster(take, folder: folder)
+                    lastFolder = folder
+                } catch is CancellationError {
+                    break
+                } catch {
+                    self.log.warning("importing video \(url.lastPathComponent) failed: \(error.localizedDescription)")
+                    failures.append((url.lastPathComponent, error.localizedDescription))
+                }
+            }
+            if let lastFolder {
+                await self.reloadTakes()
+                if self.canImport {
+                    self.open(folder: lastFolder)
+                }
+                self.writeShelfStatus()
+            }
+            if !failures.isEmpty, !Task.isCancelled {
+                self.alertImportFailures(failures)
+            }
+        }
+    }
+
+    func stopImportForQuit() async {
+        pendingImportURLs.removeAll()
+        importTask?.cancel()
+        await importTask?.value
+    }
+
+    private func alertImportFailures(_ failures: [(name: String, message: String)]) {
+        guard let window, window.attachedSheet == nil else {
+            NSSound.beep()
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if failures.count == 1 {
+            alert.messageText = "Couldn't import video"
+            alert.informativeText = failures[0].message
+        } else {
+            alert.messageText = "Couldn't import \(failures.count) files"
+            alert.informativeText = failures.prefix(5).map { "\($0.name): \($0.message)" }.joined(separator: "\n")
+        }
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window) { _ in }
+    }
+
     // MARK: Edit menu
 
     func undo() { screen.editor?.undo() }
     func redo() { screen.editor?.redo() }
+    func cutAtPlayhead() {
+        guard let editor = screen.editor else { return }
+        editor.addCut(at: editor.playhead)
+    }
+    func trimStartAtPlayhead() {
+        guard let editor = screen.editor else { return }
+        editor.trimStart(to: editor.playhead)
+    }
+    func trimEndAtPlayhead() {
+        guard let editor = screen.editor else { return }
+        editor.trimEnd(to: editor.playhead)
+    }
+    func addBlurAtPlayhead() {
+        guard let editor = screen.editor else { return }
+        editor.addRedaction(at: editor.playhead)
+    }
+    func addZoomAtPlayhead() {
+        guard let editor = screen.editor else { return }
+        editor.addZoom(at: editor.playhead)
+    }
     func deleteSelected() {
-        if let editor = screen.editor, let id = editor.selectedZoom { editor.remove(id) }
+        screen.editor?.removeSelected()
     }
 
     func revealTake() {

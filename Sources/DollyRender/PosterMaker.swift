@@ -10,6 +10,7 @@ public enum PosterMaker {
 
     public static func poster(movie: URL, at t: Double, to url: URL) async throws {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: width, height: width * 4)
         let image = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600)).image
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {

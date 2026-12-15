@@ -220,7 +220,7 @@ struct StudioRows {
     }
 
     @ViewBuilder
-    func toggle(_ label: String, _ isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+    func toggle(_ label: String, _ isOn: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
         if shot {
             HStack { Text(label).font(Theme.Font.bodyMedium); Spacer(); ShotControls.toggle(isOn) }.frame(minHeight: 26)
         } else {

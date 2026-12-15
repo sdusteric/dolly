@@ -45,6 +45,7 @@ func loadTake(_ path: String) -> (Take, URL) {
 
 func frame(of movie: URL, at t: Double) async -> CGImage? {
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+    generator.appliesPreferredTrackTransform = true
     let tolerance = CMTime(value: 1, timescale: 60)
     generator.requestedTimeToleranceBefore = tolerance
     generator.requestedTimeToleranceAfter = tolerance
@@ -64,7 +65,8 @@ let rest = Array(args.dropFirst())
 switch command {
 case "zooms":
     guard let file = rest.first, let size = option("--size", in: rest).flatMap(DollyctlCommands.parseSize),
-          let target = option("--target", in: rest).flatMap(TargetKind.init(rawValue:)) else { fail(usage) }
+          let target = option("--target", in: rest).flatMap(TargetKind.init(rawValue:)),
+          target != .imported else { fail(usage) }
     let url = URL(filePath: file)
     let samples: [PointerSample]
     do {

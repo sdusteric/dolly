@@ -80,7 +80,7 @@ public struct TimelineView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button { playback?.togglePlay() } label: {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 12))
@@ -89,11 +89,15 @@ public struct TimelineView: View {
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel(isPlaying ? "Pause" : "Play")
             PlayClock(editor: editor)
+                .fixedSize()
+            TimelineEditButtons(editor: editor)
             if !shot {
                 Button { editor.addRedaction(at: editor.playhead) } label: {
                     Label("Blur", systemImage: "eye.slash")
                 }
                 .buttonStyle(DollyButtonStyle())
+                .lineLimit(1)
+                .fixedSize()
                 .help("Add a timed privacy blur box at the playhead (B)")
                 let blurRegions = editor.take.redactionRegions
                 if !blurRegions.isEmpty {
@@ -107,23 +111,28 @@ public struct TimelineView: View {
                         editor.playhead = min(max(target.start, range.lowerBound), range.upperBound)
                     }
                     .buttonStyle(DollyButtonStyle())
+                    .lineLimit(1)
+                    .fixedSize()
                     .help("Jump to and select the next timed privacy blur region")
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             Text(PlatformLimits.lengthLine(editor.take.outputDuration))
                 .font(Theme.Font.body)
                 .monospacedDigit()
                 .foregroundStyle(Theme.muted.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .frame(height: 32)
     }
 
     private var laneNames: some View {
         ZStack(alignment: .topLeading) {
-            ForEach([("Video", TimelineLayout.videoLane), ("Speed", TimelineLayout.speedLane), ("Zoom", TimelineLayout.zoomLane), ("Camera", TimelineLayout.cameraLane),
+            ForEach([("Video", TimelineLayout.videoLane), ("Cut / Speed", TimelineLayout.speedLane), ("Zoom", TimelineLayout.zoomLane), ("Camera", TimelineLayout.cameraLane),
                      ("Captions", TimelineLayout.captionLane), ("Clicks", TimelineLayout.clickLane)], id: \.0) { name, lane in
                 Text(name).font(Theme.Font.meta).foregroundStyle(Theme.muted.color)
+                    .lineLimit(1)
                     .offset(y: lane.minY + (name == "Zoom" ? 8 : lane.height / 2 - 8))
             }
         }
@@ -470,6 +479,39 @@ public struct TimelineView: View {
                     ghost = nil
                     drag = nil
                 })
+    }
+}
+
+/// Isolated like `PlayClock` so 30 Hz playhead updates never redraw `TimelineView` or the lanes Canvas.
+private struct TimelineEditButtons: View {
+    let editor: EditorModel
+
+    var body: some View {
+        let canTrimStart = editor.canTrimStart(to: editor.playhead)
+        let canTrimEnd = editor.canTrimEnd(to: editor.playhead)
+        HStack(spacing: 6) {
+            Button { editor.addCut(at: editor.playhead) } label: {
+                Label("Cut", systemImage: "scissors")
+            }
+            .buttonStyle(DollyButtonStyle())
+            .lineLimit(1)
+            .fixedSize()
+            .help("Cut 2 seconds at the playhead (X), or drag on the Cut / Speed lane")
+            Button("Trim Start") { editor.trimStart(to: editor.playhead) }
+                .buttonStyle(DollyButtonStyle())
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(!canTrimStart)
+                .opacity(canTrimStart ? 1 : 0.45)
+                .help("Trim the start of the video to the playhead ([)")
+            Button("Trim End") { editor.trimEnd(to: editor.playhead) }
+                .buttonStyle(DollyButtonStyle())
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(!canTrimEnd)
+                .opacity(canTrimEnd ? 1 : 0.45)
+                .help("Trim the end of the video to the playhead (])")
+        }
     }
 }
 

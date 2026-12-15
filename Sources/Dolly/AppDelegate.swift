@@ -62,15 +62,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         NSApp.mainMenu = makeMainMenu(shortcut: settings.hotkey)
         editor.writeShelfStatus()
-        openDolly()
         let urls = pendingURLs
         pendingURLs = []
-        urls.forEach(handle)
+        let fileURLs = urls.filter(\.isFileURL)
+        let actionURLs = urls.filter { !$0.isFileURL }
+        if fileURLs.isEmpty {
+            openDolly()
+        } else {
+            editor.importVideos(fileURLs)
+        }
+        actionURLs.forEach(handle)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard editor != nil else { return pendingURLs.append(contentsOf: urls) }
-        urls.forEach(handle)
+        let fileURLs = urls.filter(\.isFileURL)
+        if !fileURLs.isEmpty { editor?.importVideos(fileURLs) }
+        urls.filter { !$0.isFileURL }.forEach(handle)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -97,11 +105,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// first; an export in progress is canceled and its scratch folder removed.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let recording = recording?.isRecording == true ? recording : nil
-        let editor = editor?.isExporting == true ? editor : nil
-        guard recording != nil || editor != nil else { return .terminateNow }
+        let exporting = editor?.isExporting == true ? editor : nil
+        let importing = editor?.isImporting == true ? editor : nil
+        guard recording != nil || exporting != nil || importing != nil else { return .terminateNow }
         Task {
             await recording?.stopForQuit()
-            await editor?.stopExportForQuit()
+            await exporting?.stopExportForQuit()
+            await importing?.stopImportForQuit()
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -195,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Menu actions
 
     @objc func newRecording(_ sender: Any?) { recording?.hotkeyPressed() }
+    @objc func importVideo(_ sender: Any?) { editor?.chooseVideoToImport() }
     @objc func exportTake(_ sender: Any?) { editor?.showExport() }
     @objc func showInFinder(_ sender: Any?) { editor?.revealTake() }
     @objc func trashTake(_ sender: Any?) { editor?.trashOpenTake() }
@@ -210,16 +221,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.redo() } else { editor?.redo() }
     }
 
-    @objc func deleteZoom(_ sender: Any?) { editor?.deleteSelected() }
+    @objc func cutAtPlayhead(_ sender: Any?) { editor?.cutAtPlayhead() }
+    @objc func trimStartAtPlayhead(_ sender: Any?) { editor?.trimStartAtPlayhead() }
+    @objc func trimEndAtPlayhead(_ sender: Any?) { editor?.trimEndAtPlayhead() }
+    @objc func addBlurAtPlayhead(_ sender: Any?) { editor?.addBlurAtPlayhead() }
+    @objc func addZoomAtPlayhead(_ sender: Any?) { editor?.addZoomAtPlayhead() }
+    @objc func deleteSelected(_ sender: Any?) { editor?.deleteSelected() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let editing = NSApp.keyWindow?.firstResponder is NSTextView
         let model = editor?.editor
         switch menuItem.action {
+        case #selector(importVideo(_:)): return editor?.canImport == true && recording?.isRecording != true
         case #selector(exportTake(_:)), #selector(showInFinder(_:)): return model != nil
         case #selector(undoEdit(_:)): return editing ? NSApp.keyWindow?.firstResponder?.undoManager?.canUndo == true : model?.canUndo == true
         case #selector(redoEdit(_:)): return editing ? NSApp.keyWindow?.firstResponder?.undoManager?.canRedo == true : model?.canRedo == true
-        case #selector(deleteZoom(_:)): return !editing && model?.selectedZoom != nil
+        case #selector(cutAtPlayhead(_:)), #selector(addBlurAtPlayhead(_:)), #selector(addZoomAtPlayhead(_:)):
+            return !editing && model != nil
+        case #selector(trimStartAtPlayhead(_:)):
+            guard !editing, let model else { return false }
+            return model.canTrimStart(to: model.playhead)
+        case #selector(trimEndAtPlayhead(_:)):
+            guard !editing, let model else { return false }
+            return model.canTrimEnd(to: model.playhead)
+        case #selector(deleteSelected(_:)): return !editing && model?.canRemoveSelected == true
         case #selector(trashTake(_:)): return !editing && model != nil
         case #selector(checkForUpdates(_:)): return updater != nil
         default: return true
@@ -250,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // The hotkey is global; the menu only shows it when it is still the default.
         if shortcut != .defaultRecord { record.keyEquivalent = "" }
         file.addItem(record)
+        file.addItem(item("Import Video…", #selector(importVideo(_:)), key: "o"))
         file.addItem(item("Export…", #selector(exportTake(_:)), key: "e"))
         file.addItem(item("Show in Finder", #selector(showInFinder(_:))))
         file.addItem(item("Move to Trash", #selector(trashTake(_:))))
@@ -265,7 +291,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(item("Delete Zoom", #selector(deleteZoom(_:))))
+        edit.addItem(.separator())
+        edit.addItem(item("Cut at Playhead", #selector(cutAtPlayhead(_:))))
+        edit.addItem(item("Trim Start to Playhead", #selector(trimStartAtPlayhead(_:))))
+        edit.addItem(item("Trim End to Playhead", #selector(trimEndAtPlayhead(_:))))
+        edit.addItem(item("Add Blur at Playhead", #selector(addBlurAtPlayhead(_:))))
+        edit.addItem(item("Add Zoom at Playhead", #selector(addZoomAtPlayhead(_:))))
+        edit.addItem(item("Delete Selected", #selector(deleteSelected(_:))))
+        edit.addItem(.separator())
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         let view = submenu(main, "View")
