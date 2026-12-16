@@ -14,6 +14,9 @@ public enum IdleSpeedDetector {
         margin: Double = margin,
         speed: SpeedRegion.Speed = defaultSpeed
     ) -> [SpeedRegion] {
+        // Imported videos have no pointer log, so treating uncovered stretches as idle would
+        // speed up and mute the entire video.
+        guard take.target != .imported else { return [] }
         let trim = take.trim
         let minLength = max(minimumIdle, EditorModel.speedMinimum)
         guard trim.upperBound - trim.lowerBound >= minLength else { return [] }

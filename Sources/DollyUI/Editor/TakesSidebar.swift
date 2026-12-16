@@ -181,6 +181,7 @@ private struct TakeNameField: View {
         .onSubmit { finish(keep: true) }
         .onExitCommand { finish(keep: false) }
         .onChange(of: focused) { if !focused { finish(keep: true) } }
+        .onDisappear { finish(keep: false) }
         .accessibilityLabel("Take name")
     }
 

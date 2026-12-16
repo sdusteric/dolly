@@ -72,7 +72,8 @@ public struct TimelineView: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { key in
-            guard let action = TimelineInput.action(key: key.key, shift: key.modifiers.contains(.shift),
+            guard !key.modifiers.contains(.control), !key.modifiers.contains(.option),
+                  let action = TimelineInput.action(key: key.key, shift: key.modifiers.contains(.shift),
                                                     command: key.modifiers.contains(.command)) else { return .ignored }
             TimelineInput.apply(action, to: editor, playback: playback)
             return .handled
@@ -559,7 +560,9 @@ private struct SpeedBar: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.muted.color)
             Spacer(minLength: 0)
-            Button("Remove") { editor.removeSpeed(region.id) }.buttonStyle(DollyButtonStyle())
+            Button("Remove") { editor.removeSpeed(region.id) }
+                .buttonStyle(DollyButtonStyle())
+                .help("Remove this region (Delete)")
         }
     }
 
@@ -629,6 +632,7 @@ private struct RedactionBar: View {
             Spacer(minLength: 0)
             Button("Remove") { editor.removeRedaction(region.id) }
                 .buttonStyle(DollyButtonStyle())
+                .help("Remove this blur (Delete)")
         }
     }
 }

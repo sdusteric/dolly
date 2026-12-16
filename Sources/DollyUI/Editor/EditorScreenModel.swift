@@ -13,6 +13,8 @@ public final class EditorScreenModel {
     /// The sidebar row whose name is being edited in place.
     public var renaming: URL?
     public var isImporting = false
+    /// Collapses the takes sidebar and inspector so the stage fills the window while editing.
+    public var isStageExpanded = false
     @ObservationIgnored public var posters: [UUID: Image] = [:]
     @ObservationIgnored public var onRecord: () -> Void = {}
     @ObservationIgnored public var onImport: () -> Void = {}

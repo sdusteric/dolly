@@ -78,4 +78,123 @@ import Testing
         #expect(StudioInspectorModel.tab(for: .redaction(id), previous: .look) == .look)
         #expect(StudioInspectorModel.tab(for: .redaction(id), previous: .zooms) == .zooms)
     }
+
+    @Test func editorKeyboardDeleteRemovesBlurZoomCutAndCaption() {
+        let editor = EditorModel(take: SyntheticTake.shelfDemo(), pointer: nil)
+        editor.playhead = 4.0
+
+        // Blur (redaction) deleted by Backspace.
+        editor.addRedaction(at: 4.0)
+        #expect(editor.take.redactionRegions.count == 1)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                      editor: editor, playback: nil, isPlaying: false))
+        #expect(editor.take.redactionRegions.isEmpty && editor.selection == nil)
+
+        // Blur deleted by Forward Delete even while playing.
+        editor.addRedaction(at: 4.0)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.forwardDeleteKeyCode, characters: "", modifiers: [],
+                                      editor: editor, playback: nil, isPlaying: true))
+        #expect(editor.take.redactionRegions.isEmpty)
+
+        // Cut deleted by Backspace.
+        editor.addCut(at: 4.0)
+        #expect(editor.take.speedRegions.count == 1)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                      editor: editor, playback: nil, isPlaying: false))
+        #expect(editor.take.speedRegions.isEmpty)
+
+        // Zoom deleted by Backspace.
+        editor.addZoom(at: 4.0)
+        #expect(editor.take.zooms.count == 1)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                      editor: editor, playback: nil, isPlaying: false))
+        #expect(editor.take.zooms.isEmpty)
+
+        // Caption deleted by Backspace.
+        editor.addCaption(at: 4.0)
+        #expect(editor.take.captions?.items.count == 1)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                      editor: editor, playback: nil, isPlaying: false))
+        #expect(editor.take.captions?.items.isEmpty == true)
+
+        // Delete with nothing selected or camera selected returns false; Command+Delete is ignored.
+        #expect(!EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                       editor: editor, playback: nil, isPlaying: false))
+        editor.selection = .camera
+        #expect(!EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: [],
+                                       editor: editor, playback: nil, isPlaying: false))
+        editor.addRedaction(at: 4.0)
+        #expect(!EditorKeyboard.handle(keyCode: EditorKeyboard.deleteKeyCode, characters: "\u{7F}", modifiers: .command,
+                                       editor: editor, playback: nil, isPlaying: false))
+        #expect(editor.take.redactionRegions.count == 1)
+    }
+
+    @Test func editorKeyboardEscapeNudgeAndPlayheadKeys() {
+        final class FakePlayback: PlaybackControlling {
+            var toggles = 0
+            func togglePlay() { toggles += 1 }
+            func shuttle(_ rate: Double) {}
+        }
+        let playback = FakePlayback()
+        let editor = EditorModel(take: SyntheticTake.shelfDemo(), pointer: nil)
+        editor.playhead = 5.0
+        editor.addRedaction(at: 5.0)
+        let beforeX = editor.take.redactionRegions[0].rect.minX
+
+        // Arrow nudges active blur box while paused.
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.rightArrowKeyCode, characters: "", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false))
+        #expect(editor.take.redactionRegions[0].rect.minX > beforeX)
+
+        // Escape clears selection.
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.escapeKeyCode, characters: "\u{1B}", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false))
+        #expect(editor.selection == nil)
+
+        // Space toggles playback.
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.spaceKeyCode, characters: " ", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false))
+        #expect(playback.toggles == 1)
+
+        // F toggles expanded preview; Esc clears selection first, then exits expanded preview.
+        var expanded = false
+        #expect(EditorKeyboard.handle(keyCode: 3, characters: "f", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false,
+                                      isStageExpanded: expanded, onToggleExpand: { expanded.toggle() }))
+        #expect(expanded)
+        // Key auto-repeat on F and Shift+F do not flicker or toggle.
+        #expect(EditorKeyboard.handle(keyCode: 3, characters: "f", modifiers: [], isRepeat: true,
+                                      editor: editor, playback: playback, isPlaying: false,
+                                      isStageExpanded: expanded, onToggleExpand: { expanded.toggle() }))
+        #expect(expanded)
+        #expect(!EditorKeyboard.handle(keyCode: 3, characters: "F", modifiers: .shift,
+                                       editor: editor, playback: playback, isPlaying: false,
+                                       isStageExpanded: expanded, onToggleExpand: { expanded.toggle() }))
+        #expect(expanded)
+
+        editor.addRedaction(at: 5.0)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.escapeKeyCode, characters: "\u{1B}", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false,
+                                      isStageExpanded: expanded, onToggleExpand: { expanded.toggle() }))
+        #expect(editor.selection == nil && expanded)
+        #expect(EditorKeyboard.handle(keyCode: EditorKeyboard.escapeKeyCode, characters: "\u{1B}", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false,
+                                      isStageExpanded: expanded, onToggleExpand: { expanded.toggle() }))
+        #expect(!expanded)
+
+        // Non-US Option+[ trims start; Command+Delete is rejected by TimelineInput.action too.
+        editor.playhead = 4.0
+        #expect(EditorKeyboard.handle(keyCode: 23, characters: "5", typedCharacters: "[", modifiers: .option,
+                                      editor: editor, playback: playback, isPlaying: false))
+        #expect(editor.take.trim.lowerBound == 4.0)
+        #expect(TimelineInput.action(key: .delete, shift: false, command: true) == nil)
+        #expect(TimelineInput.action(key: .space, shift: false, command: true) == nil)
+
+        // Zoom aim nudge and +/- depth keys work when paused.
+        editor.addZoom(at: 6.0)
+        let startDepth = editor.take.zooms[0].depth
+        #expect(EditorKeyboard.handle(keyCode: 24, characters: "=", modifiers: [],
+                                      editor: editor, playback: playback, isPlaying: false))
+        #expect(editor.take.zooms[0].depth > startDepth)
+    }
 }

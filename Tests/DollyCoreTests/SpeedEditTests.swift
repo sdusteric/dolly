@@ -151,6 +151,34 @@ import Testing
         #expect(e.take.outputDuration >= EditorModel.clipMinimum)
         #expect(e.take.trim == before || e.take.outputDuration >= EditorModel.clipMinimum)
     }
+
+    @Test func setTrimClampsPrunesAndRestoresSpeedRegionsDuringGesture() throws {
+        let e = editor(duration: 10)
+        e.addSpeed(from: 0.5, to: 2.5, speed: .fast(4))
+        e.addSpeed(from: 4, to: 6, speed: .cut)
+        let firstID = try #require(e.take.speedRegions.first?.id)
+        e.selection = .speed(firstID)
+
+        // Interactive trim gesture: shrinking prunes the out-of-range region and clears its selection;
+        // widening back within the same gesture restores it from the gesture snapshot.
+        e.beginGesture()
+        e.setTrim(3...8)
+        #expect(e.take.speedRegions.count == 1)
+        #expect(e.take.speedRegions[0].start == 4 && e.take.speedRegions[0].end == 6)
+        #expect(e.selection == nil)
+
+        e.setTrim(1...8)
+        #expect(e.take.speedRegions.count == 2)
+        #expect(e.take.speedRegions[0].start == 1 && e.take.speedRegions[0].end == 2.5)
+        e.endGesture()
+
+        // Final trim clamps crossing region and prunes out-of-range region on commit.
+        e.setTrim(5...10)
+        #expect(e.take.speedRegions.count == 1)
+        #expect(e.take.speedRegions[0].start == 5 && e.take.speedRegions[0].end == 6)
+        e.undo()
+        #expect(e.take.speedRegions.count == 2)
+    }
 }
 
 @Suite struct TimeMapGridTests {

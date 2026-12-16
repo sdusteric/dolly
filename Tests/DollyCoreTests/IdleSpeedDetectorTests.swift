@@ -89,4 +89,15 @@ import Testing
         #expect(editor.applyIdleSpeeds(.cut) == 0)
         #expect(editor.take.speedRegions.isEmpty)
     }
+
+    @Test func importedTakeNeverSuggestsIdleSpeedUps() {
+        let imported = Take(
+            name: "clip", target: .imported, size: CGSize(width: 1920, height: 1080),
+            pixelScale: 1, fps: 30, duration: 20
+        )
+        #expect(IdleSpeedDetector.suggest(for: imported, pointer: nil).isEmpty)
+        let editor = EditorModel(take: imported, pointer: nil)
+        #expect(editor.suggestedIdleSpeeds.isEmpty)
+        #expect(editor.applyIdleSpeeds() == 0)
+    }
 }

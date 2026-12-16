@@ -33,6 +33,7 @@ struct ToolbarView: View {
     let recordShortcut: String
     let canExport: Bool
     let showsWindowControls: Bool
+    var sidebarVisible: Bool = true
     let importVideo: () -> Void
     let record: () -> Void
     let export: () -> Void
@@ -48,7 +49,12 @@ struct ToolbarView: View {
                 }
                 .padding(.leading, 20)
             }
-            Spacer().frame(width: showsWindowControls ? Theme.Size.sidebar - 80 : Theme.Size.sidebar)
+            if sidebarVisible {
+                Spacer().frame(width: showsWindowControls ? Theme.Size.sidebar - 80 : Theme.Size.sidebar)
+            } else if !showsWindowControls {
+                // Matches the 72 pt traffic-lights width of shot mode (plus HStack spacing).
+                Spacer().frame(width: 72)
+            }
             if let title {
                 TakeTitleField(title: title, rename: rename)
             }
@@ -70,10 +76,10 @@ struct ToolbarView: View {
             Button(action: export) {
                 HStack(spacing: 6) { Text("Export"); ShortcutHint(text: "⌘E") }
             }
-            .buttonStyle(DollyButtonStyle(kind: .primary))
+            .buttonStyle(DollyButtonStyle(kind: canExport ? .primary : .secondary))
             .fixedSize()
             .disabled(!canExport)
-            .opacity(canExport ? 1 : 0.4)
+            .opacity(canExport ? 1 : 0.45)
         }
         .padding(.trailing, 16)
         .frame(height: Theme.Size.toolbar)

@@ -19,14 +19,16 @@ nonisolated public enum TimelineAction: Hashable, Sendable {
 /// The timeline's keys (spec 6.3): Space, J K L, arrows (Shift one second), Tab, Z, C, X, B, Delete, undo.
 public enum TimelineInput {
     nonisolated public static func action(key: KeyEquivalent, shift: Bool, command: Bool) -> TimelineAction? {
+        if command {
+            return key == "z" ? (shift ? .redo : .undo) : nil
+        }
         switch key {
-        case "z" where command: return shift ? .redo : .undo
-        case "z", "Z": return command ? nil : .addZoom
-        case "c", "C": return command ? nil : .addCaption
-        case "x", "X": return command ? nil : .addCut
-        case "b", "B": return command ? nil : .addRedaction
-        case "[": return command ? nil : .trimStart
-        case "]": return command ? nil : .trimEnd
+        case "z", "Z": return .addZoom
+        case "c", "C": return .addCaption
+        case "x", "X": return .addCut
+        case "b", "B": return .addRedaction
+        case "[": return .trimStart
+        case "]": return .trimEnd
         case .delete, .deleteForward: return .removeSelected
         case .tab: return .selectNext
         case " ", .space: return .togglePlay

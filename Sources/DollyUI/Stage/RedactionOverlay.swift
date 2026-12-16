@@ -117,6 +117,7 @@ struct RedactionOverlay: View {
                     .frame(width: 12, height: 12)
                     .offset(x: 4, y: 4)
                     .pointerStyle(.frameResize(position: .bottomTrailing))
+                    .onTapGesture {}
                     .gesture(dragGesture(region) { start, translation in
                         RedactionOverlayMath.normalizedRect(resizedBy: translation, from: start,
                                                             recordingRect: recordingRect, stageScale: stageScale)

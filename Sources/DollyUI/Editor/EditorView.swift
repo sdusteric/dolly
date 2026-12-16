@@ -9,6 +9,7 @@ public struct EditorView: View {
     let showsWindowControls: Bool
     let workspace: (EditorModel) -> AnyView
     @State private var isDropTargeted = false
+    @Environment(\.dollyShot) private var shot
 
     public init(model: EditorScreenModel, showsWindowControls: Bool = false,
                 workspace: @escaping (EditorModel) -> AnyView = { _ in AnyView(EmptyView()) }) {
@@ -18,27 +19,37 @@ public struct EditorView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
+        let sidebarVisible = !(model.isStageExpanded && model.editor != nil)
+        let content = VStack(spacing: 0) {
             ToolbarView(title: model.editor?.take.name, rename: { model.editor?.renameTake($0) },
                         facts: model.editor.map { TakeFacts.line($0.take) },
                         recordShortcut: model.recordShortcut, canExport: model.editor != nil,
-                        showsWindowControls: showsWindowControls, importVideo: model.onImport,
-                        record: model.onRecord, export: model.onExport)
+                        showsWindowControls: showsWindowControls, sidebarVisible: sidebarVisible,
+                        importVideo: model.onImport, record: model.onRecord, export: model.onExport)
             HStack(spacing: 0) {
-                TakesSidebar(rows: model.rows, selected: model.editor?.take.id, footer: model.footer, renaming: $model.renaming,
-                             poster: { row in row.takeID.flatMap { model.posters[$0] } },
-                             select: { row in model.entry(row).map(model.onSelect) },
-                             rename: { row, name in model.entry(row).map { model.onRename($0, name) } },
-                             reveal: { row in model.entry(row).map(model.onReveal) },
-                             trash: { row in model.entry(row).map(model.onTrash) })
+                if sidebarVisible {
+                    TakesSidebar(rows: model.rows, selected: model.editor?.take.id, footer: model.footer, renaming: $model.renaming,
+                                 poster: { row in row.takeID.flatMap { model.posters[$0] } },
+                                 select: { row in model.entry(row).map(model.onSelect) },
+                                 rename: { row, name in model.entry(row).map { model.onRename($0, name) } },
+                                 reveal: { row in model.entry(row).map(model.onReveal) },
+                                 trash: { row in model.entry(row).map(model.onTrash) })
+                }
                 sheet
+                    .padding(.leading, sidebarVisible ? 0 : Theme.Size.sheetInset)
                     .padding(.trailing, Theme.Size.sheetInset)
                     .padding(.bottom, Theme.Size.sheetInset)
             }
         }
         .background(Theme.frame.color)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDrop(providers)
+        // `.onDrop` installs AppKit's DraggingDestinationView, which initializes NSApplication
+        // and registers the headless shot process with LaunchServices.
+        if shot {
+            content
+        } else {
+            content.onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleDrop(providers)
+            }
         }
     }
 

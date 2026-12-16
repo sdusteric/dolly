@@ -151,7 +151,10 @@ public enum PlayerItemFactory {
         var configuration = AVVideoComposition.Configuration()
         configuration.customVideoCompositorClass = DollyCompositor.self
         configuration.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        configuration.renderSize = CGSize(width: layout.canvas.width * renderScale, height: layout.canvas.height * renderScale)
+        // Even integer renderSize avoids 0.5 px mismatches when quantized renderScale scales 4:5 or original canvases.
+        let renderW = max(2, Int((layout.canvas.width * renderScale / 2).rounded()) * 2)
+        let renderH = max(2, Int((layout.canvas.height * renderScale / 2).rounded()) * 2)
+        configuration.renderSize = CGSize(width: renderW, height: renderH)
         configuration.instructions = [instruction]
         configuration.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         configuration.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2

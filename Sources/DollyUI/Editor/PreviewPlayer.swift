@@ -4,6 +4,66 @@ import DollyCore
 import DollyRender
 import Observation
 
+/// Pure state machine for coalescing `AVPlayer.seek` calls so rapid timeline scrubbing never piles
+/// up canceled decodes while guaranteeing the latest target time is always reached.
+public struct SeekCoalescer: Sendable {
+    public struct Request: Sendable, Equatable {
+        public let time: Double
+        public let exact: Bool
+        public let generation: Int
+    }
+
+    public private(set) var isSeeking = false
+    public private(set) var lastSeek = -1.0
+    public private(set) var pending: (time: Double, exact: Bool)?
+    public private(set) var generation = 0
+
+    public init() {}
+
+    /// Records a playback-driven time update while no user seek is in flight.
+    public mutating func notePlaybackTime(_ t: Double) {
+        lastSeek = t
+    }
+
+    /// Requests a seek to `t`. Returns a `Request` to dispatch immediately, or `nil` if the seek
+    /// was queued behind an in-flight seek or skipped because the target matches the latest target.
+    public mutating func request(to t: Double, exact: Bool, force: Bool = false) -> Request? {
+        let reference = pending?.time ?? lastSeek
+        guard force || abs(t - reference) > 0.0005 else { return nil }
+        if isSeeking {
+            let keepExact = exact || (pending?.exact ?? false)
+            pending = (t, keepExact)
+            return nil
+        }
+        isSeeking = true
+        lastSeek = t
+        return Request(time: t, exact: exact, generation: generation)
+    }
+
+    /// Completes an in-flight seek for `gen`. Returns the next queued `Request` if one arrived while
+    /// seeking, or `nil` if idle (or if `gen` was invalidated by `reset()`).
+    public mutating func complete(generation gen: Int, finished: Bool) -> Request? {
+        guard generation == gen else { return nil }
+        isSeeking = false
+        if let next = pending {
+            pending = nil
+            isSeeking = true
+            lastSeek = next.time
+            return Request(time: next.time, exact: next.exact, generation: generation)
+        }
+        if !finished { lastSeek = -1 }
+        return nil
+    }
+
+    /// Invalidates all in-flight and pending seeks (on item swap, unload, or starting playback).
+    public mutating func reset() {
+        generation += 1
+        isSeeking = false
+        pending = nil
+        lastSeek = -1
+    }
+}
+
 /// The preview (spec 5.2): an AVPlayer on the same composition the exporter uses, kept in step
 /// with the editor's playhead, plus the recording frame at the playhead for Aim mode.
 @MainActor
@@ -21,17 +81,31 @@ public final class PreviewPlayer: PlaybackControlling {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    @ObservationIgnored private var fastRebuildTask: Task<Void, Never>?
+    @ObservationIgnored private var fastRebuildGeneration = 0
+    @ObservationIgnored private var fastRebuildPending = false
+    @ObservationIgnored private var lastFastRebuild: ContinuousClock.Instant?
     @ObservationIgnored private var frameTask: Task<Void, Never>?
+    @ObservationIgnored private var scrubSnapTask: Task<Void, Never>?
     /// The player item's asset; kept while an edit leaves its inputs alone.
     @ObservationIgnored private var takeAsset: PlayerItemFactory.TakeAsset?
     /// Composition time to take time, from the installed item.
     @ObservationIgnored private var map = TimeMap(trim: 0...0, regions: [])
-    @ObservationIgnored private var lastSeek = -1.0
-    /// The stage's size in points, from StageView; the Aim still is drawn at about this size.
+    @ObservationIgnored private var seekState = SeekCoalescer()
+    @ObservationIgnored private var lastObservedPlayhead = -1.0
+    /// The stage's size in points, from StageView; both playback renderScale and Aim stills track it.
     @ObservationIgnored private var stagePoints = CGSize.zero
+    @ObservationIgnored private var installedRenderScale = 0.0
     @ObservationIgnored private var frameNumber = 0
     @ObservationIgnored private var aimRequested: AimKey?
     @ObservationIgnored private var aimRenderer: LatestOnly<AimRequest, AimResult>?
+
+    /// Minimum interval between fast composition-only preview updates while dragging blurs or sliders.
+    private static let fastRebuildInterval: Duration = .milliseconds(33)
+    /// Delay after scrubbing stops before snapping the paused frame to frame-exact `.zero` tolerance.
+    private static let scrubSnapDelay: Duration = .milliseconds(90)
+    /// Tolerance used while actively scrubbing so VideoToolbox returns frames smoothly.
+    private static let scrubTolerance = CMTime(value: 1, timescale: 15)
 
     private struct AimKey: Equatable {
         let inputs: AimInputs
@@ -65,20 +139,53 @@ public final class PreviewPlayer: PlaybackControlling {
         })
     }
 
+    /// Quantized render scale matching the aspect-fitted stage's physical Retina pixels to the canvas.
+    /// Avoids rendering 4K when the stage is smaller, while staying crisp on Retina and 5K displays.
+    nonisolated public static func renderScale(canvas: CGSize, stagePoints: CGSize, backingScale: Double) -> Double {
+        let maxScale = min(max(backingScale, 1), 2)
+        guard stagePoints.width > 0, stagePoints.height > 0, canvas.width > 0, canvas.height > 0 else {
+            return 1
+        }
+        let stageW = stagePoints.width * maxScale
+        let stageH = stagePoints.height * maxScale
+        let needed = min(stageW / canvas.width, stageH / canvas.height)
+        // Quantize up to 0.25 steps so minor window resizes do not churn composition rebuilds.
+        let quantized = (needed * 4).rounded(.up) / 4
+        return min(max(quantized, 0.5), maxScale)
+    }
+
     public func load(editor: EditorModel, folder: URL) {
         self.editor = editor
         self.folder = folder
         resetAim()
+        cancelSeeks()
+        cancelFastRebuild()
+        lastObservedPlayhead = editor.playhead
         takeAsset = nil
+        installedRenderScale = 0
         movie = folder.appending(path: TakeStore.movieName)
-        rebuild(after: .zero)
+        rebuildStructural(after: .zero)
         watchPlayhead(editor)
     }
 
-    /// From StageView. A bigger stage draws the Aim still again, a smaller one keeps it.
+    /// From StageView. Rebuilds the composition when the quantized Retina scale changes, and redraws
+    /// the Aim still if the stage grew.
     public func stageResized(_ size: CGSize) {
         stagePoints = size
-        if editor?.selectedZoom != nil { renderAim() }
+        if let editor {
+            let nextScale = currentRenderScale(for: editor.take)
+            if installedRenderScale > 0, abs(nextScale - installedRenderScale) >= 0.24 {
+                scheduleFastRebuild()
+            }
+            if editor.selectedZoom != nil { renderAim() }
+        }
+    }
+
+    private func currentRenderScale(for take: Take) -> Double {
+        let canvas = take.currentShape.pixelSize(recording: take.size)
+        let backing = NSScreen.main?.backingScaleFactor ?? 2
+        return Self.renderScale(canvas: CGSize(width: canvas.width, height: canvas.height),
+                                stagePoints: stagePoints, backingScale: backing)
     }
 
     private func resetAim() {
@@ -88,21 +195,50 @@ public final class PreviewPlayer: PlaybackControlling {
         recordingFrame = nil
     }
 
+    private func cancelFastRebuild() {
+        fastRebuildGeneration += 1
+        fastRebuildTask?.cancel()
+        fastRebuildTask = nil
+        fastRebuildPending = false
+    }
+
+    private func cancelSeeks() {
+        seekState.reset()
+        scrubSnapTask?.cancel()
+        scrubSnapTask = nil
+    }
+
     /// The open take went to the Trash and no other take is left to show.
     public func unload() {
         pause()
         rebuildTask?.cancel()
+        rebuildTask = nil
+        cancelFastRebuild()
         frameTask?.cancel()
+        frameTask = nil
+        cancelSeeks()
         player?.replaceCurrentItem(with: nil)
         editor = nil
         folder = nil
         movie = nil
         takeAsset = nil
+        installedRenderScale = 0
+        lastObservedPlayhead = -1
         resetAim()
     }
 
     public func takeChanged() {
-        rebuild(after: .milliseconds(150))
+        guard let editor else { return }
+        if let kept = takeAsset, kept.inputs == editor.take.compositionInputs, player?.currentItem != nil {
+            // Look, blur, zoom, shape, caption, and camera-bubble edits update live at ~30 Hz.
+            rebuildTask?.cancel()
+            rebuildTask = nil
+            scheduleFastRebuild()
+        } else {
+            // Trim, cut, and speed-region edits rebuild the underlying AVMutableComposition.
+            cancelFastRebuild()
+            rebuildStructural(after: .milliseconds(120))
+        }
         renderAim()
     }
 
@@ -127,10 +263,22 @@ public final class PreviewPlayer: PlaybackControlling {
             editor.playhead = max(editor.playhead - 1, editor.take.trim.lowerBound)
             return
         }
-        // At the end of the clip (a cut can end it before the trim does), play starts over.
+        // Clear any pending paused scrub seeks so playback starts cleanly from the current frame.
+        cancelSeeks()
+        // At the end of the clip (a cut can end it before the trim does), restart cleanly before setting rate.
         if rate > 0, map.output(at: editor.playhead) >= map.duration - 0.05 {
-            editor.playhead = editor.take.trim.lowerBound
-            seek(to: editor.playhead)
+            let start = editor.take.trim.lowerBound
+            editor.playhead = start
+            lastObservedPlayhead = start
+            isPlaying = true
+            let gen = seekState.generation
+            if let req = seekState.request(to: start, exact: true, force: true) {
+                performSeek(on: player, request: req) { [weak self] in
+                    guard let self, self.isPlaying, self.seekState.generation == gen else { return }
+                    self.player?.rate = Float(rate)
+                }
+            }
+            return
         }
         player.rate = Float(rate)
         isPlaying = true
@@ -138,39 +286,79 @@ public final class PreviewPlayer: PlaybackControlling {
 
     // MARK: Player item
 
-    private func rebuild(after delay: Duration) {
+    /// Leading + trailing throttled videoComposition swap so dragging blur boxes or sliders updates
+    /// live under the pointer without waiting 150 ms after mouse-up.
+    private func scheduleFastRebuild() {
+        if fastRebuildTask != nil {
+            fastRebuildPending = true
+            return
+        }
+        fastRebuildGeneration += 1
+        let gen = fastRebuildGeneration
+        fastRebuildPending = false
+        fastRebuildTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.fastRebuildGeneration == gen {
+                if let last = self.lastFastRebuild {
+                    let elapsed = last.duration(to: .now)
+                    if elapsed < Self.fastRebuildInterval {
+                        try? await Task.sleep(for: Self.fastRebuildInterval - elapsed)
+                    }
+                }
+                guard !Task.isCancelled, self.fastRebuildGeneration == gen,
+                      let editor = self.editor, let folder = self.folder,
+                      let kept = self.takeAsset, kept.inputs == editor.take.compositionInputs,
+                      let item = self.player?.currentItem else { break }
+                // Clear pending right before capturing state so edits arriving during the throttle
+                // sleep are folded into this build instead of triggering a duplicate pass.
+                self.fastRebuildPending = false
+                let take = editor.take
+                let scale = self.currentRenderScale(for: take)
+                let composition = await PlayerItemFactory.videoComposition(
+                    take: take, folder: folder, asset: kept,
+                    shape: take.currentShape, fps: 60,
+                    pointer: editor.pointer, renderScale: scale
+                )
+                guard !Task.isCancelled, self.fastRebuildGeneration == gen,
+                      self.player?.currentItem === item else { break }
+                item.videoComposition = composition
+                self.installedRenderScale = scale
+                self.lastFastRebuild = .now
+                if !self.isPlaying { self.requestSeek(to: editor.playhead, exact: true, force: true) }
+                if !self.fastRebuildPending { break }
+            }
+            if let self, self.fastRebuildGeneration == gen {
+                self.fastRebuildTask = nil
+            }
+        }
+    }
+
+    private func rebuildStructural(after delay: Duration) {
         rebuildTask?.cancel()
         rebuildTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let editor, let folder else { return }
             let take = editor.take
-            // Twice the canvas on a Retina screen: the stage is wider than 1080p there, and a zoom
-            // would otherwise show a stretched frame instead of the recording's own pixels.
-            let scale = min(NSScreen.main?.backingScaleFactor ?? 1, 2)
             do {
-                // Look and zoom edits keep the asset and the item; only the compositor's instruction changes.
-                if let kept = takeAsset, kept.inputs == take.compositionInputs, let item = player?.currentItem {
-                    let composition = await PlayerItemFactory.videoComposition(take: take, folder: folder, asset: kept,
-                                                                               shape: take.currentShape, fps: 60,
-                                                                               pointer: editor.pointer, renderScale: scale)
-                    guard !Task.isCancelled else { return }
-                    item.videoComposition = composition
-                    if !isPlaying { seek(to: editor.playhead, force: true) }
-                    return
-                }
                 let built = try await PlayerItemFactory.asset(take: take, folder: folder)
+                guard !Task.isCancelled else { return }
+                let scale = currentRenderScale(for: editor.take)
                 let composition = await PlayerItemFactory.videoComposition(take: take, folder: folder, asset: built,
                                                                            shape: take.currentShape, fps: 60,
                                                                            pointer: editor.pointer, renderScale: scale)
                 guard !Task.isCancelled else { return }
                 takeAsset = built
                 map = built.map
+                installedRenderScale = scale
                 install(AVPlayerItem(asset: built.asset), videoComposition: composition, take: take)
+                if abs(currentRenderScale(for: editor.take) - scale) >= 0.24 {
+                    scheduleFastRebuild()
+                }
             } catch {
                 if let timeObserver { player?.removeTimeObserver(timeObserver) }
                 timeObserver = nil
                 player = nil
                 takeAsset = nil
+                installedRenderScale = 0
             }
         }
     }
@@ -179,13 +367,14 @@ public final class PreviewPlayer: PlaybackControlling {
         item.videoComposition = videoComposition
         let wasPlaying = isPlaying
         let player = player ?? makePlayer()
+        cancelSeeks()
         player.replaceCurrentItem(with: item)
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item,
                                                              queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.isPlaying = false }
         }
-        if let editor { seek(to: editor.playhead, force: true) }
+        if let editor { requestSeek(to: editor.playhead, exact: true, force: true) }
         if wasPlaying { player.play() }
     }
 
@@ -194,9 +383,10 @@ public final class PreviewPlayer: PlaybackControlling {
         player.actionAtItemEnd = .pause
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.isPlaying, let editor = self.editor else { return }
+                guard let self, self.isPlaying, !self.seekState.isSeeking, let editor = self.editor else { return }
                 let t = self.map.source(at: time.seconds)
-                self.lastSeek = t
+                self.seekState.notePlaybackTime(t)
+                self.lastObservedPlayhead = t
                 editor.playhead = t
             }
         }
@@ -204,11 +394,38 @@ public final class PreviewPlayer: PlaybackControlling {
         return player
     }
 
-    private func seek(to t: Double, force: Bool = false) {
-        guard let player, force || abs(t - lastSeek) > 0.0005 else { return }
-        lastSeek = t
-        let time = CMTime(seconds: map.output(at: t), preferredTimescale: 600)
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    /// Coalesced seek: keeps at most one `AVPlayer.seek` in flight so rapid timeline scrubbing never
+    /// piles up canceled decodes. Active scrubbing uses fast tolerance, then snaps frame-exact.
+    private func requestSeek(to t: Double, exact: Bool, force: Bool = false) {
+        guard let player, player.currentItem != nil else { return }
+        guard let req = seekState.request(to: t, exact: exact, force: force) else { return }
+        performSeek(on: player, request: req)
+    }
+
+    private func performSeek(on player: AVPlayer, request: SeekCoalescer.Request, onComplete: (@MainActor () -> Void)? = nil) {
+        let time = CMTime(seconds: map.output(at: request.time), preferredTimescale: 600)
+        let tolerance: CMTime = request.exact ? .zero : Self.scrubTolerance
+        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                if let next = self.seekState.complete(generation: request.generation, finished: finished) {
+                    if let currentPlayer = self.player, currentPlayer.currentItem != nil {
+                        self.performSeek(on: currentPlayer, request: next, onComplete: onComplete)
+                    }
+                } else {
+                    onComplete?()
+                }
+            }
+        }
+    }
+
+    private func scheduleScrubSnap(for t: Double) {
+        scrubSnapTask?.cancel()
+        scrubSnapTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.scrubSnapDelay)
+            guard !Task.isCancelled, let self, !self.isPlaying else { return }
+            self.requestSeek(to: t, exact: true, force: true)
+        }
     }
 
     /// Scrubbing while paused moves the player; while playing the player moves the playhead.
@@ -220,12 +437,17 @@ public final class PreviewPlayer: PlaybackControlling {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, let editor = self.editor, ObjectIdentifier(editor) == id else { return }
+                let playheadMoved = abs(editor.playhead - self.lastObservedPlayhead) > 0.0005
+                self.lastObservedPlayhead = editor.playhead
                 if !self.isPlaying {
-                    self.seek(to: editor.playhead)
+                    if playheadMoved {
+                        self.requestSeek(to: editor.playhead, exact: false)
+                        self.scheduleScrubSnap(for: editor.playhead)
+                    }
                     self.refreshFrame()
-                } else if abs(editor.playhead - self.lastSeek) > 0.05 {
+                } else if abs(editor.playhead - self.seekState.lastSeek) > 0.05 {
                     // A click on the ruler while playing: the player jumps there and plays on.
-                    self.seek(to: editor.playhead, force: true)
+                    self.requestSeek(to: editor.playhead, exact: true, force: true)
                 }
                 self.watchPlayhead(editor)
             }
@@ -238,11 +460,12 @@ public final class PreviewPlayer: PlaybackControlling {
         guard let editor, editor.selectedZoom != nil, let movie else { return }
         frameTask?.cancel()
         let t = editor.playhead
+        let immediate = aimImage == nil
         // The recording never needs more pixels than the canvas it is drawn into.
         let canvas = editor.take.currentShape.pixelSize(recording: editor.take.size)
         let limit = CGSize(width: canvas.width, height: canvas.height)
         frameTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(60))
+            if !immediate { try? await Task.sleep(for: .milliseconds(40)) }
             guard !Task.isCancelled, let image = await Self.frame(of: movie, at: t, maximumSize: limit) else { return }
             guard let self, !Task.isCancelled else { return }
             recordingFrame = image

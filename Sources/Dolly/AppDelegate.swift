@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationWillTerminate(_ notification: Notification) {
         editor?.saveNow()
+        editor?.tearDown()
         hotkeys?.unregisterAll()
     }
 
@@ -227,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func addBlurAtPlayhead(_ sender: Any?) { editor?.addBlurAtPlayhead() }
     @objc func addZoomAtPlayhead(_ sender: Any?) { editor?.addZoomAtPlayhead() }
     @objc func deleteSelected(_ sender: Any?) { editor?.deleteSelected() }
+    @objc func toggleExpandPreview(_ sender: Any?) { editor?.toggleExpandStage() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let editing = NSApp.keyWindow?.firstResponder is NSTextView
@@ -245,6 +247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard !editing, let model else { return false }
             return model.canTrimEnd(to: model.playhead)
         case #selector(deleteSelected(_:)): return !editing && model?.canRemoveSelected == true
+        case #selector(toggleExpandPreview(_:)):
+            menuItem.state = editor?.screen.isStageExpanded == true ? .on : .off
+            return !editing && editor?.window?.isVisible == true && model != nil
         case #selector(trashTake(_:)): return !editing && model != nil
         case #selector(checkForUpdates(_:)): return updater != nil
         default: return true
@@ -302,6 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         let view = submenu(main, "View")
+        view.addItem(item("Expand Preview", #selector(toggleExpandPreview(_:))))
+        view.addItem(.separator())
         let full = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         full.keyEquivalentModifierMask = [.command, .control]
 

@@ -81,7 +81,7 @@ import Testing
         #expect(!screen.opensToRecord)
     }
 
-    @Test func emptyStateCopy() {
+    @MainActor @Test func emptyStateCopy() {
         #expect(EmptyStateView.message == "Record a window, an area or the whole screen. Dolly zooms in where you click.")
     }
 }

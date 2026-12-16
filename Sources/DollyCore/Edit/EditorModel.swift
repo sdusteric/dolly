@@ -147,8 +147,9 @@ public final class EditorModel {
         let range = max(r.lowerBound, 0)...min(r.upperBound, take.duration)
         // The trim stops before cuts and speed-ups leave less than half a second of clip.
         guard TimeMap.playableDuration(trim: range, regions: take.speedRegions) >= Self.clipMinimum else { return }
-        // During a drag, start from the zooms before it, so dragging back brings them back.
+        // During a drag, start from the regions before it, so dragging back brings them back.
         let zooms = gestureStart?.zooms ?? take.zooms
+        let speeds = gestureStart?.speedRegions ?? take.speedRegions
         let redactions = gestureStart?.redactionRegions ?? take.redactionRegions
         change { take in
             take.trim = range
@@ -158,6 +159,12 @@ public final class EditorModel {
                 z.end = min(z.end, range.upperBound)
                 return z.length >= Self.minimumLength(z) - 1e-9 ? z : nil
             }
+            take.speedRegions = speeds.compactMap { region in
+                var region = region
+                region.start = max(region.start, range.lowerBound)
+                region.end = min(region.end, range.upperBound)
+                return region.length >= Self.speedMinimum - 1e-9 ? region : nil
+            }
             take.redactionRegions = redactions.compactMap { region in
                 var region = region
                 region.start = max(region.start, range.lowerBound)
@@ -166,6 +173,7 @@ public final class EditorModel {
             }
         }
         if let s = selectedZoom, zoom(s) == nil { selection = nil }
+        if let s = selectedSpeed, speedRegion(s) == nil { selection = nil }
         if let s = selectedRedaction, redaction(s) == nil { selection = nil }
     }
 

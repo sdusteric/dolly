@@ -31,6 +31,7 @@ final class EditorController: NSObject, NSWindowDelegate {
     private var saveTask: Task<Void, Never>?
     private var importTask: Task<Void, Never>?
     private var pendingImportURLs: [URL] = []
+    private var keyMonitor: Any?
     private var reloadNumber = 0
     var shelfNumber = 0
     weak var exportModel: ExportSheetModel?
@@ -87,7 +88,7 @@ final class EditorController: NSObject, NSWindowDelegate {
         window.minSize = CGSize(width: 1100, height: 720)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let preview = preview, studio = studio
+        let preview = preview, studio = studio, screen = screen
         let root = EditorView(model: screen) { [weak self] editor in
             var actions = StudioActions()
             actions.useForNewTakes = { look in self?.useForNewTakes(look) }
@@ -99,12 +100,58 @@ final class EditorController: NSObject, NSWindowDelegate {
             actions.transcribe = {
                 if let folder = self?.folder { studio.transcribeAgain(editor, folder: folder) }
             }
-            return AnyView(LiveWorkspace(editor: editor, preview: preview, studio: studio, filmstrip: self?.filmstrip, actions: actions))
+            return AnyView(LiveWorkspace(
+                screen: screen, editor: editor, preview: preview, studio: studio,
+                filmstrip: self?.filmstrip, actions: actions,
+                onTogglePlay: { self?.togglePlayFromStage() },
+                onToggleExpand: { self?.toggleExpandStage() }
+            ))
         }
         window.contentView = NSHostingView(rootView: root.focusEffectDisabled())
         window.center()
         window.setFrameAutosaveName("DollyEditor")
+        installKeyMonitor()
         return window
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  RunLoop.current.currentMode != .eventTracking,
+                  let window = self.window,
+                  event.window === window,
+                  window.isKeyWindow,
+                  window.attachedSheet == nil,
+                  self.screen.renaming == nil,
+                  let editor = self.screen.editor else { return event }
+            let responder = window.firstResponder
+            if responder is NSText || responder is NSTextField || responder is NSSlider || responder is NSStepper
+                || responder?.conforms(to: NSTextInputClient.self) == true {
+                return event
+            }
+            let chars = event.charactersIgnoringModifiers ?? event.characters ?? ""
+            let handled = EditorKeyboard.handle(
+                keyCode: event.keyCode,
+                characters: chars,
+                typedCharacters: event.characters ?? "",
+                modifiers: event.modifierFlags,
+                isRepeat: event.isARepeat,
+                editor: editor,
+                playback: self.preview,
+                isPlaying: self.preview.isPlaying,
+                isStageExpanded: self.screen.isStageExpanded,
+                onToggleExpand: { self.toggleExpandStage() }
+            )
+            return handled ? nil : event
+        }
+    }
+
+    func tearDown() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
     }
 
     /// The Record bar opened: the editor leaves the screen so the owner can see what to record.
@@ -128,6 +175,8 @@ final class EditorController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         preview.pause()
+        screen.renaming = nil
+        screen.isStageExpanded = false
         saveNow()
     }
 
@@ -222,6 +271,7 @@ final class EditorController: NSObject, NSWindowDelegate {
             return
         }
         if case .ok(let take, _) = entry { screen.posters[take.id] = nil }
+        if screen.renaming == folder { screen.renaming = nil }
         screen.entries.removeAll { $0.folder.standardizedFileURL == folder.standardizedFileURL }
         if wasOpen {
             session.close()
@@ -230,6 +280,7 @@ final class EditorController: NSObject, NSWindowDelegate {
                 open(next)
             } else {
                 screen.editor = nil
+                screen.isStageExpanded = false
                 preview.unload()
             }
         }
@@ -306,6 +357,7 @@ final class EditorController: NSObject, NSWindowDelegate {
     private func open(folder: URL, discardingEdits: Bool = false) {
         saveTask?.cancel()
         saveTask = nil
+        screen.renaming = nil
         preview.pause()
         let editor: EditorModel
         do {
@@ -406,6 +458,7 @@ final class EditorController: NSObject, NSWindowDelegate {
             session.close()
             filmstripTask?.cancel()
             screen.editor = nil
+            screen.isStageExpanded = false
             preview.unload()
             refreshTakes()
             return
@@ -511,7 +564,10 @@ final class EditorController: NSObject, NSWindowDelegate {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK else { return }
             let urls = panel.urls
-            MainActor.assumeIsolated { self?.importVideos(urls) }
+            MainActor.assumeIsolated {
+                panel.orderOut(nil)
+                self?.importVideos(urls)
+            }
         }
     }
 
@@ -626,6 +682,15 @@ final class EditorController: NSObject, NSWindowDelegate {
     func deleteSelected() {
         screen.editor?.removeSelected()
     }
+    func toggleExpandStage() {
+        guard screen.editor != nil else { return }
+        screen.renaming = nil
+        screen.isStageExpanded.toggle()
+    }
+    func togglePlayFromStage() {
+        if window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
+        preview.togglePlay()
+    }
 
     func revealTake() {
         if let folder { NSWorkspace.shared.activateFileViewerSelecting([folder.appending(path: TakeStore.movieName)]) }
@@ -640,24 +705,32 @@ final class EditorController: NSObject, NSWindowDelegate {
 
 /// The workspace with live views: the player on the stage, the timeline driving it.
 private struct LiveWorkspace: View {
+    let screen: EditorScreenModel
     let editor: EditorModel
     let preview: PreviewPlayer
     let studio: StudioTasks
     let filmstrip: Filmstrip?
     let actions: StudioActions
+    let onTogglePlay: () -> Void
+    let onToggleExpand: () -> Void
 
     var body: some View {
         let clicks = editor.pointer?.clicks ?? []
+        let expanded = screen.isStageExpanded
         EditorWorkspace(
             editor: editor,
             stage: AnyView(StageView(editor: editor, image: preview.aimImage, player: preview.player,
                                      isPlaying: preview.isPlaying, clicks: clicks,
                                      showsAimHint: !actions.aimHintSeen, aimed: actions.aimed,
-                                     resized: { preview.stageResized($0) })),
+                                     resized: { preview.stageResized($0) },
+                                     onTogglePlay: onTogglePlay,
+                                     isExpanded: expanded,
+                                     onToggleExpand: onToggleExpand)),
             inspector: AnyView(StudioInspector(editor: editor, clicks: clicks, actions: actions,
                                                transcription: studio.status(editor.take.id))),
             timeline: AnyView(TimelineView(editor: editor, clickTimes: clicks.map(\.t), filmstrip: filmstrip,
-                                           playback: preview, isPlaying: preview.isPlaying))
+                                           playback: preview, isPlaying: preview.isPlaying)),
+            showsInspector: !expanded
         )
     }
 }

@@ -105,9 +105,10 @@ final class DollyCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let caption = instruction.captions?.caption(at: t)?.text
         let activeRedactions = instruction.redactions.filter { $0.isActive(at: t) }
         // Every buffer is only valid inside its closure, so the render happens in there.
-        let r = instruction.renderScale
         let canvas = instruction.composer.layout.canvas
-        let bounds = CGRect(x: 0, y: 0, width: canvas.width * r, height: canvas.height * r)
+        let outW = Double(output.size.width), outH = Double(output.size.height)
+        let bounds = CGRect(x: 0, y: 0, width: outW, height: outH)
+        let sx = outW / max(canvas.width, 1), sy = outH / max(canvas.height, 1)
         source.withUnsafeBuffer { sourceBuffer in
             let raw = CIImage(cvPixelBuffer: sourceBuffer)
             let recording = instruction.sourceOrientation == .up ? raw : raw.oriented(instruction.sourceOrientation)
@@ -119,7 +120,7 @@ final class DollyCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     cameraState: webcam.map { ($0.track, instruction.camera.depthProgress(at: t)) }, caption: caption,
                     redactions: activeRedactions
                 )
-                return r == 1 ? composed : composed.transformed(by: CGAffineTransform(scaleX: r, y: r))
+                return (sx == 1 && sy == 1) ? composed : composed.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
             }
             if let webcamBuffer {
                 webcamBuffer.withUnsafeBuffer { cameraBuffer in
