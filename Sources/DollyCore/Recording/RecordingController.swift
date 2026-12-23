@@ -48,6 +48,8 @@ public final class RecordingController {
     @ObservationIgnored private var stopping: Task<Take?, Never>?
     /// Zoom names read from the screen, for the take with this id; arrives after the take is saved.
     @ObservationIgnored public var onZoomNames: (UUID, [ZoomNameUpdate]) -> Void = { _, _ in }
+    /// Fires as soon as the screen stream is recording, before optional camera/microphone finish opening.
+    @ObservationIgnored public var onRecordingStarted: ((UUID) -> Void)?
 
     public init(store: TakeStore, source: any RecordingSource, pointer: any PointerSampling, clock: any DollyClock,
                 disk: any DiskSpaceProbing, rules: ZoomRules, namer: any ZoomNaming = FallbackZoomNamer(),
@@ -97,8 +99,17 @@ public final class RecordingController {
             stoppedWhileStarting = nil
             // The stream can stop on its own (window closed, display gone, an error): save the take then.
             try await source.start(plan: plan, movieURL: folder.appending(path: TakeStore.movieName)) { [weak self] event in
-                guard case .stopped(let reason) = event else { return }
-                Task { @MainActor in await self?.streamStopped(take: id, reason: reason) }
+                switch event {
+                case .started(let hostTime):
+                    Task { @MainActor in
+                        guard let self, self.starting == id || self.takeID == id else { return }
+                        self.startHost = hostTime
+                    }
+                case .stopped(let reason):
+                    Task { @MainActor in await self?.streamStopped(take: id, reason: reason) }
+                case .stalled:
+                    break
+                }
             }
         } catch {
             starting = nil
@@ -110,8 +121,11 @@ public final class RecordingController {
         }
         self.plan = plan
         takeID = id
-        state = .recording(since: clock.now())
+        let now = clock.now()
+        startHost = now
+        state = .recording(since: now)
         starting = nil
+        onRecordingStarted?(id)
         if let reason = stoppedWhileStarting {
             // Nothing more will come in: end it now and leave the camera and microphone closed.
             stoppedWhileStarting = nil
@@ -200,6 +214,7 @@ public final class RecordingController {
         defer {
             self.plan = nil
             takeID = nil
+            startHost = nil
         }
         let folder = store.folder(for: id)
         // A stop that comes while the camera or microphone is still opening waits for it.
@@ -211,11 +226,21 @@ public final class RecordingController {
         do {
             result = try await source.stop(atHostTime: hostTime)
         } catch {
-            // take.mov keeps every fragment written so far; the folder lists as broken with Show in Finder.
-            try? pointer.stop()
-            for side in [Side.camera, .microphone] where sideStarts[side] != nil { try? await sides[side]?.stop() }
-            state = .failed(Self.stopFailedMessage)
-            return nil
+            // If take.mov already holds playable fragments, preserve them as a take with a note.
+            let movie = folder.appending(path: TakeStore.movieName)
+            let probe = await VideoProbe.probe(movie, countFrames: false)
+            if probe.playable, probe.durationSeconds > 0 {
+                let estimatedStart = startHost ?? max(hostTime - probe.durationSeconds, 0)
+                result = RecordingResult(duration: probe.durationSeconds, startHost: estimatedStart)
+                if let failureNote = RecordingStopReason.streamFailed.note, !notes.contains(failureNote) {
+                    notes.append(failureNote)
+                }
+            } else {
+                try? pointer.stop()
+                for side in [Side.camera, .microphone] where sideStarts[side] != nil { try? await sides[side]?.stop() }
+                state = .failed(Self.stopFailedMessage)
+                return nil
+            }
         }
         do {
             try pointer.stop()

@@ -332,6 +332,46 @@ final class GatedNamer: ZoomNaming, @unchecked Sendable {
         #expect(take.notes == ["The camera did not start"])
         #expect(take.camera == nil && take.microphoneOffset != nil)
     }
+
+    @Test func onRecordingStartedFiresBeforeSideDevicesFinishOpening() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let camera = FakeSideSource(firstHost: 100.1)
+        let c = sideController(camera: camera)
+        var firedID: UUID?
+        var cameraStartedAtFire = false
+        c.onRecordingStarted = { id in
+            firedID = id
+            cameraStartedAtFire = camera.started
+        }
+        await c.start(plan: sidePlan)
+        #expect(firedID != nil)
+        #expect(!cameraStartedAtFire)
+        let take = try #require(await c.requestStop(hostTime: 101))
+        #expect(take.id == firedID)
+    }
+
+    @Test func stopFailurePreservesPlayableFragmentsWithNote() async throws {
+        final class FailingStopSource: RecordingSource, @unchecked Sendable {
+            let inner = FakeRecordingSource(options: .init(seconds: 1, startHost: 10))
+            func start(plan: RecordingPlan, movieURL: URL, events: @escaping @Sendable (RecordingEvent) -> Void) async throws {
+                try await inner.start(plan: plan, movieURL: movieURL, events: events)
+            }
+            func stop(atHostTime hostTime: Double) async throws -> RecordingResult {
+                _ = try await inner.stop(atHostTime: hostTime)
+                throw RecordingSourceError.notRecording
+            }
+        }
+        defer { try? FileManager.default.removeItem(at: home) }
+        let c = RecordingController(
+            store: store, source: FailingStopSource(), pointer: FakePointerSampler(),
+            clock: FakeClock(), disk: FakeDiskSpace(bytes: 50_000_000_000), rules: ZoomRules()
+        )
+        await c.start(plan: plan)
+        let take = try #require(await c.requestStop(hostTime: 11))
+        #expect(take.duration > 0)
+        #expect(take.notes.contains(try #require(RecordingStopReason.streamFailed.note)))
+        #expect(try store.load(store.folder(for: take.id)).id == take.id)
+    }
 }
 
 /// Cancels the countdown from inside the first sleep, the way the hotkey would.

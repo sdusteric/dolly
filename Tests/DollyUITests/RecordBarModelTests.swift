@@ -176,6 +176,13 @@ import Testing
         let origin = TakeCardModel.origin(cardSize: CGSize(width: 260, height: 300), visibleFrame: CGRect(x: 0, y: 40, width: 1440, height: 835))
         #expect(origin == CGPoint(x: 1440 - 16 - 260, y: 56))
     }
+
+    @Test func copyStateReportsExportingOnlyWhileRunning() {
+        #expect(!TakeCardCopyState.idle.isExporting)
+        #expect(TakeCardCopyState.exporting(0.5).isExporting)
+        #expect(!TakeCardCopyState.copied.isExporting)
+        #expect(!TakeCardCopyState.failed("Export failed").isExporting)
+    }
 }
 
 @Suite struct EditorStepAsideTests {

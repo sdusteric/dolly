@@ -49,13 +49,28 @@ nonisolated public struct TakeCardModel: Sendable, Equatable {
     }
 }
 
+/// Status of the one-click "Copy Clip" export on the corner take card.
+nonisolated public enum TakeCardCopyState: Equatable, Sendable {
+    case idle
+    case exporting(Double)
+    case copied
+    case failed(String)
+
+    public var isExporting: Bool {
+        if case .exporting = self { true } else { false }
+    }
+}
+
 @Observable
 final class TakeCardState {
     var model: TakeCardModel
     var poster: NSImage?
     var shown = false
+    var copyState: TakeCardCopyState = .idle
     @ObservationIgnored var edit: () -> Void = {}
     @ObservationIgnored var export: () -> Void = {}
+    @ObservationIgnored var copyClip: (() -> Void)?
+    @ObservationIgnored var cancelCopy: () -> Void = {}
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored var hover: (Bool) -> Void = { _ in }
 
@@ -70,18 +85,45 @@ final class TakeCardState {
 public final class TakeCard {
     private var panel: NSPanel?
     private var state: TakeCardState?
+    private var activeTakeID: UUID?
     private var closeTask: Task<Void, Never>?
+    private var hovering = false
 
     public init() {}
 
-    public func show(_ model: TakeCardModel, poster: NSImage?, on screen: NSScreen?,
-                     edit: @escaping () -> Void, export: @escaping () -> Void) {
+    public func show(_ model: TakeCardModel, takeID: UUID? = nil, poster: NSImage?, on screen: NSScreen?,
+                     edit: @escaping () -> Void, export: @escaping () -> Void,
+                     copyClip: (() -> Void)? = nil, cancelCopy: @escaping () -> Void = {}) {
+        state?.cancelCopy()
         dismiss(animated: false)
+        hovering = false
+        activeTakeID = takeID
         let state = TakeCardState(model: model, poster: poster)
-        state.edit = { [weak self] in self?.dismiss(animated: false); edit() }
-        state.export = { [weak self] in self?.dismiss(animated: false); export() }
-        state.close = { [weak self] in self?.dismiss(animated: true) }
-        state.hover = { [weak self] inside in inside ? self?.closeTask?.cancel() : self?.scheduleClose() }
+        state.edit = { [weak self] in
+            self?.state?.cancelCopy()
+            self?.dismiss(animated: false)
+            edit()
+        }
+        state.export = { [weak self] in
+            self?.state?.cancelCopy()
+            self?.dismiss(animated: false)
+            export()
+        }
+        state.copyClip = copyClip
+        state.cancelCopy = cancelCopy
+        state.close = { [weak self] in
+            self?.state?.cancelCopy()
+            self?.dismiss(animated: true)
+        }
+        state.hover = { [weak self] inside in
+            guard let self else { return }
+            self.hovering = inside
+            if inside || self.state?.copyState.isExporting == true {
+                self.closeTask?.cancel()
+            } else {
+                self.scheduleClose()
+            }
+        }
         self.state = state
 
         let host = FirstMouseHostingView(rootView: TakeCardHost(state: state).focusEffectDisabled())
@@ -99,9 +141,35 @@ public final class TakeCard {
         scheduleClose()
     }
 
+    public func setCopyState(_ next: TakeCardCopyState, for takeID: UUID? = nil) {
+        guard let state else { return }
+        if let takeID, let activeTakeID, takeID != activeTakeID { return }
+        state.copyState = next
+        if let panel, let host = panel.contentView {
+            let size = host.fittingSize
+            if abs(size.height - panel.frame.height) > 1 {
+                var frame = panel.frame
+                frame.size = size
+                panel.setFrame(frame, display: true)
+            }
+        }
+        if next.isExporting {
+            closeTask?.cancel()
+        } else if case .failed(let message) = next {
+            closeTask?.cancel()
+            AccessibilityNotification.Announcement(message).post()
+        } else if next == .copied {
+            AccessibilityNotification.Announcement("Clip copied").post()
+            if !hovering { scheduleClose(after: 4) }
+        } else if !hovering {
+            scheduleClose(after: TakeCardModel.lifetime)
+        }
+    }
+
     public func dismiss(animated: Bool) {
         closeTask?.cancel()
         closeTask = nil
+        activeTakeID = nil
         guard let panel else { return }
         self.panel = nil
         state?.shown = false
@@ -113,10 +181,12 @@ public final class TakeCard {
         }
     }
 
-    private func scheduleClose() {
+    private func scheduleClose(after delay: Double = TakeCardModel.lifetime) {
         closeTask?.cancel()
+        guard state?.copyState.isExporting != true else { return }
+        if case .failed = state?.copyState { return }
         closeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(TakeCardModel.lifetime))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             self?.dismiss(animated: true)
         }
@@ -150,7 +220,9 @@ struct TakeCardHost: View {
 
     var body: some View {
         TakeCardView(model: state.model, poster: state.poster.map { Image(nsImage: $0) },
-                     edit: state.edit, export: state.export, close: state.close)
+                     copyState: state.copyState,
+                     edit: state.edit, export: state.export, copyClip: state.copyClip,
+                     cancelCopy: state.cancelCopy, close: state.close)
             .onHover { state.hover($0) }
             .opacity(state.shown ? 1 : 0)
             .offset(x: state.shown || reduceMotion ? 0 : Theme.Size.cardSlide)
@@ -163,15 +235,27 @@ struct TakeCardHost: View {
 public struct TakeCardView: View {
     let model: TakeCardModel
     let poster: Image?
+    let copyState: TakeCardCopyState
     let edit: () -> Void
     let export: () -> Void
+    let copyClip: (() -> Void)?
+    let cancelCopy: () -> Void
     let close: () -> Void
 
-    public init(model: TakeCardModel, poster: Image?, edit: @escaping () -> Void, export: @escaping () -> Void, close: @escaping () -> Void) {
+    public init(
+        model: TakeCardModel, poster: Image?,
+        copyState: TakeCardCopyState = .idle,
+        edit: @escaping () -> Void, export: @escaping () -> Void,
+        copyClip: (() -> Void)? = nil, cancelCopy: @escaping () -> Void = {},
+        close: @escaping () -> Void
+    ) {
         self.model = model
         self.poster = poster
+        self.copyState = copyState
         self.edit = edit
         self.export = export
+        self.copyClip = copyClip
+        self.cancelCopy = cancelCopy
         self.close = close
     }
 
@@ -190,6 +274,7 @@ public struct TakeCardView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .disabled(copyState.isExporting)
             .accessibilityLabel("Open \(model.name) in the editor")
 
             // Close sits with the title, off the poster, so it never covers what was recorded.
@@ -199,17 +284,47 @@ public struct TakeCardView: View {
                     Text(model.meta).font(Theme.Font.meta).foregroundStyle(Theme.muted.color)
                 }
                 Spacer(minLength: 0)
-                Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.muted.color)
+                if !copyState.isExporting {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.muted.color)
+                    }
+                    .buttonStyle(IconButtonStyle())
+                    .accessibilityLabel("Close")
                 }
-                .buttonStyle(IconButtonStyle())
-                .accessibilityLabel("Close")
             }
 
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Button("Edit", action: edit).buttonStyle(DollyButtonStyle())
-                Button("Export", action: export).buttonStyle(DollyButtonStyle(kind: .primary))
+            if case .exporting(let progress) = copyState {
+                HStack(spacing: 8) {
+                    ProgressView(value: progress, total: 1)
+                        .progressViewStyle(.linear)
+                        .tint(Theme.tape.color)
+                        .accessibilityLabel("Exporting clip")
+                        .accessibilityValue("\(Int((progress * 100).rounded())) percent")
+                    Button("Cancel", action: cancelCopy).buttonStyle(DollyButtonStyle())
+                }
+            } else {
+                if case .failed(let message) = copyState {
+                    Text(message)
+                        .font(Theme.Font.meta)
+                        .foregroundStyle(Theme.record.color)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 6) {
+                    if let copyClip {
+                        let isFailed: Bool = { if case .failed = copyState { return true }; return false }()
+                        Button(action: copyClip) {
+                            Label(
+                                copyState == .copied ? "Copied" : (isFailed ? "Try Again" : "Copy Clip"),
+                                systemImage: copyState == .copied ? "checkmark" : (isFailed ? "arrow.clockwise" : "doc.on.doc")
+                            )
+                        }
+                        .buttonStyle(DollyButtonStyle())
+                        .disabled(copyState == .copied)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Edit", action: edit).buttonStyle(DollyButtonStyle())
+                    Button("Export", action: export).buttonStyle(DollyButtonStyle(kind: .primary))
+                }
             }
         }
         .foregroundStyle(Theme.ink.color)

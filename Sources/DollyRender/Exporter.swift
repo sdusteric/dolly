@@ -109,6 +109,7 @@ public final class Exporter: ExportRunning {
             discard()
             throw error
         }
+        try Task.checkCancellation()
         let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: plan.folder.path(percentEncoded: false))) ?? [])
         let final = plan.outputURL(existing: existing)
         try FileManager.default.moveItem(at: temp, to: final)

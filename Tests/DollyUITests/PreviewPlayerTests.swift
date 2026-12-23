@@ -23,6 +23,12 @@ import Testing
             let size = shape.pixelSize(recording: take.size)
             #expect(stills[shape]?.width == size.width && stills[shape]?.height == size.height, "\(shape)")
         }
+        let compact = await preview.outputStills(platePixels: CGSize(width: 480, height: 480))
+        #expect(Set(compact.keys) == Set(ShapePreset.allCases))
+        for shape in ShapePreset.allCases {
+            let image = try #require(compact[shape])
+            #expect(image.width <= 480 && image.height <= 480, "\(shape)")
+        }
     }
 
     @Test func renderScaleMatchesStagePixelsAndQuantizes() {

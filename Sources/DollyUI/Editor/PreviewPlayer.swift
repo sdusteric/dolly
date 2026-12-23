@@ -491,28 +491,44 @@ public final class PreviewPlayer: PlaybackControlling {
         aimRenderer.submit(AimRequest(take: take, folder: folder, recording: recordingFrame, playhead: editor.playhead, scale: scale))
     }
 
-    /// The output at the playhead in every shape, for the export sheet's plates.
-    public func outputStills() async -> [ShapePreset: CGImage] {
+    /// The output at the playhead in every shape, rendered off the main actor. Pass `platePixels`
+    /// when only small preview plates are needed (such as the export sheet's 120 pt tiles).
+    public func outputStills(platePixels: CGSize? = nil) async -> [ShapePreset: CGImage] {
         guard let editor, let movie, let folder else { return [:] }
         let take = editor.take
         let t = editor.playhead
-        guard let frame = await Self.frame(of: movie, at: t) else { return [:] }
-        var cameraFrame: CGImage?
-        if let camera = take.camera {
-            cameraFrame = await Self.frame(of: folder.appending(path: camera.file), at: max(t - camera.startOffset, 0))
-        }
         let pointer = editor.pointer
-        var stills: [ShapePreset: CGImage] = [:]
-        for shape in ShapePreset.allCases {
-            let layout = ShapeLayout(shape: shape, recordingSize: take.size, padding: take.look.padding)
-            let path = CameraPath(zooms: take.zooms, layout: layout, pointer: pointer.map { p in { @Sendable t in p.position(at: t) } },
-                                  duration: take.duration)
-            stills[shape] = StillRenderer.render(take: take, folder: folder, shape: shape, recording: frame, camera: path.camera(at: t),
-                                                 pointer: pointer?.position(at: t).map { ($0, pointer?.shape(at: t) ?? .arrow) },
-                                                 ring: pointer?.ring(at: t).map { ($0.center, $0.progress) },
-                                                 cameraFrame: cameraFrame, at: t, depthProgress: path.depthProgress(at: t))
-        }
-        return stills
+        return await Task.detached(priority: .userInitiated) {
+            let maxDecode = platePixels.map { CGSize(width: max($0.width * 2, 480), height: max($0.height * 2, 480)) }
+            guard let frame = await Self.frame(of: movie, at: t, maximumSize: maxDecode) else { return [:] }
+            var cameraFrame: CGImage?
+            if let camera = take.camera {
+                let camMax = platePixels.map { CGSize(width: max($0.width, 360), height: max($0.height, 360)) }
+                cameraFrame = await Self.frame(
+                    of: folder.appending(path: camera.file),
+                    at: max(t - camera.startOffset, 0),
+                    maximumSize: camMax
+                )
+            }
+            var stills: [ShapePreset: CGImage] = [:]
+            for shape in ShapePreset.allCases {
+                if Task.isCancelled { return [:] }
+                let layout = ShapeLayout(shape: shape, recordingSize: take.size, padding: take.look.padding)
+                let scale = platePixels.map { StillRenderer.previewScale(canvas: layout.canvas, stagePixels: $0) } ?? 1
+                let path = CameraPath(
+                    zooms: take.zooms, layout: layout,
+                    pointer: pointer.map { p in { @Sendable t in p.position(at: t) } },
+                    duration: take.duration
+                )
+                stills[shape] = StillRenderer.render(
+                    take: take, folder: folder, shape: shape, recording: frame, camera: path.camera(at: t),
+                    pointer: pointer?.position(at: t).map { ($0, pointer?.shape(at: t) ?? .arrow) },
+                    ring: pointer?.ring(at: t).map { ($0.center, $0.progress) },
+                    cameraFrame: cameraFrame, at: t, depthProgress: path.depthProgress(at: t), scale: scale
+                )
+            }
+            return stills
+        }.value
     }
 
     /// One recording frame, within a frame of `t`, no bigger than `maximumSize` when given.

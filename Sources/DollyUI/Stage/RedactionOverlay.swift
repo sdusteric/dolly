@@ -71,13 +71,13 @@ struct RedactionOverlay: View {
             let stageScale = stageSize.width / max(layout.canvas.width, 1)
 
             ZStack(alignment: .topLeading) {
-                ForEach(active) { region in
+                ForEach(Array(active.enumerated()), id: \.element.id) { index, region in
                     let box = RedactionOverlayMath.stageRect(
                         for: region.rect,
                         recordingRect: projectedRecording,
                         stageScale: stageScale
                     )
-                    regionView(region, box: box, selected: editor.selectedRedaction == region.id,
+                    regionView(region, index: index, total: active.count, box: box, selected: editor.selectedRedaction == region.id,
                                recordingRect: projectedRecording, stageScale: stageScale)
                 }
             }
@@ -93,13 +93,17 @@ struct RedactionOverlay: View {
         }
     }
 
-    private func regionView(_ region: RedactionRegion, box: CGRect, selected: Bool,
+    private func regionView(_ region: RedactionRegion, index: Int, total: Int, box: CGRect, selected: Bool,
                             recordingRect: CGRect, stageScale: Double) -> some View {
         ZStack(alignment: .bottomTrailing) {
             RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(
-                    selected ? Theme.tape.color : .white.opacity(0.6),
-                    style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: [4, 4])
+                .strokeBorder(Color.black.opacity(selected ? 0.5 : 0.45), lineWidth: selected ? 3 : 2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            selected ? Theme.tape.color : .white.opacity(0.85),
+                            style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: [4, 4])
+                        )
                 )
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.001)))
                 .frame(width: box.width, height: box.height)
@@ -126,8 +130,11 @@ struct RedactionOverlay: View {
         }
         .offset(x: box.minX, y: box.minY)
         .accessibilityElement()
-        .accessibilityLabel("Privacy blur box")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(
+            "Privacy blur \(index + 1) of \(total), \(TimeText.clock(region.start)) to \(TimeText.clock(region.end))"
+                + (selected ? ", selected" : "")
+        )
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     private func dragGesture(

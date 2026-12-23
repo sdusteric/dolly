@@ -172,7 +172,17 @@ public struct ExportSheet: View {
         .frame(width: Self.width)
         .foregroundStyle(Theme.ink.color)
         .background(Theme.sheet.color)
-        .animation(reduceMotion ? nil : .easeOut(duration: Theme.Motion.saved), value: model.state)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.Motion.saved), value: statePhase)
+    }
+
+    /// Animates phase transitions (idle/exporting/done/failed) without easing progress bar ticks.
+    private var statePhase: Int {
+        switch model.state {
+        case .ready: 0
+        case .exporting: 1
+        case .done: 2
+        case .failed: 3
+        }
     }
 
     static let width: CGFloat = 680

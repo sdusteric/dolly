@@ -199,21 +199,31 @@ public struct CountdownView: View {
 /// The menu bar timer while recording: a record-red capsule with a stop square and the time.
 public struct StatusTimerView: View {
     let elapsed: Double
+    let saving: Bool
 
-    public init(elapsed: Double) { self.elapsed = elapsed }
+    public init(elapsed: Double, saving: Bool = false) {
+        self.elapsed = elapsed
+        self.saving = saving
+    }
 
     public var body: some View {
         HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 8, height: 8)
-            Text(RecordBarModel.timerText(elapsed: elapsed))
+            if !saving {
+                RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 8, height: 8)
+            }
+            Text(saving ? "Saving\u{2026}" : RecordBarModel.timerText(elapsed: elapsed))
                 .font(.system(size: 12, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.white)
         }
         .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(Capsule().fill(Theme.record.color))
-        .accessibilityLabel("Recording, \(RecordBarModel.timerText(elapsed: elapsed)). Click to stop.")
+        .background(Capsule().fill(Color(red: 0.72, green: 0.12, blue: 0.14)))
+        .accessibilityLabel(
+            saving
+                ? "Saving recording"
+                : "Recording, \(RecordBarModel.timerText(elapsed: elapsed)). Click to stop, right-click for more."
+        )
     }
 }
 

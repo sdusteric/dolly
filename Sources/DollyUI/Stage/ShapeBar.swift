@@ -17,11 +17,11 @@ struct ShapeBar: View {
                 .accessibilityLabel("Shape")
             Spacer(minLength: 0)
             if !shot, !editor.suggestedAutoReframe.isEmpty {
-                Button("Auto-frame pointer") { editor.applyAutoReframe() }
+                Button("Follow the pointer") { editor.applyAutoReframe() }
                     .buttonStyle(DollyButtonStyle())
                     .lineLimit(1)
                     .fixedSize()
-                    .help("Add follow-pointer zooms across uncovered stretches for \(shape.label)")
+                    .help("Add zooms that follow the pointer where there are none")
             }
             ViewThatFits(in: .horizontal) {
                 Text(StudioInspectorModel.shapeNote(shape, recording: editor.take.size))

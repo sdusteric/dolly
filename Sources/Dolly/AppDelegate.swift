@@ -44,9 +44,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         editor.onReceived = { [weak self, weak editor] take, poster in
             let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-            self?.takeCard.show(TakeCardModel(take: take), poster: poster, on: screen,
-                                edit: { editor?.showTake(take.id, export: false) },
-                                export: { editor?.showTake(take.id, export: true) })
+            self?.takeCard.show(
+                TakeCardModel(take: take), takeID: take.id, poster: poster, on: screen,
+                edit: { editor?.showTake(take.id, export: false) },
+                export: { editor?.showTake(take.id, export: true) },
+                copyClip: { [weak self, weak editor] in
+                    editor?.copyTakeClip(take.id) { state in
+                        self?.takeCard.setCopyState(state, for: take.id)
+                    }
+                },
+                cancelCopy: { editor?.cancelCardExport() }
+            )
         }
         editor.recordingFolder = { [weak recording] in recording?.currentFolder }
         self.editor = editor

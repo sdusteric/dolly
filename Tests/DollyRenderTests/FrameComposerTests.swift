@@ -84,4 +84,13 @@ import Testing
         // Inside the arrow's white outline there are twice the pixels: a crisp 1 px edge, not a 2 px blur.
         #expect(sharp.pointerUnit > composer.pointerUnit * 1.99)
     }
+
+    @Test func pointerArtReusesCachedBitmapForSameShapeAndUnit() throws {
+        let first = try #require(PointerArt.image(.arrow, unit: 1.5))
+        let second = try #require(PointerArt.image(.arrow, unit: 1.5))
+        let other = try #require(PointerArt.image(.other, unit: 1.5))
+        #expect(first.image === second.image)
+        #expect(first.image === other.image)
+        #expect(first.tip == second.tip)
+    }
 }

@@ -84,8 +84,20 @@ public final class LiveRecordingSource: NSObject, RecordingSource, SCStreamOutpu
         let writer = try MasterWriter(url: movieURL, pixelSize: plan.pixelSize, fps: plan.fps, realTime: true)
         let (frames, continuation) = AsyncStream<Frame>.makeStream(bufferingPolicy: .bufferingNewest(plan.queueDepth * 4))
         let consumer = Task { [self] in
-            for await frame in frames { try await writer.append(frame.buffer, at: frame.time) }
-            try await writer.finish(endingAt: lock.withLock { state.end })
+            do {
+                for await frame in frames { try await writer.append(frame.buffer, at: frame.time) }
+                try await writer.finish(endingAt: lock.withLock { state.end })
+            } catch {
+                // Surface writer failures immediately so recording stops instead of dropping frames silently.
+                let events = lock.withLock { () -> (@Sendable (RecordingEvent) -> Void)? in
+                    state.continuation?.finish()
+                    let callback = state.events
+                    state.events = nil
+                    return callback
+                }
+                events?(.stopped(.streamFailed))
+                throw error
+            }
         }
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         let sound = plan.systemAudio ? Self.audioWriter(beside: movieURL) : nil

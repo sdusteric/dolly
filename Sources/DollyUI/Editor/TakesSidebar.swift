@@ -20,7 +20,7 @@ nonisolated public enum TakesSidebarModel {
                 return TakeRow(takeID: take.id, title: take.name, meta: "\(TimeText.short(take.outputDuration)) · \(detail)",
                                folder: folder, isBroken: false)
             case .broken(let folder, let reason):
-                return TakeRow(takeID: nil, title: reason, meta: "Right-click to show it in Finder", folder: folder, isBroken: true)
+                return TakeRow(takeID: nil, title: reason, meta: "Click to show it in Finder", folder: folder, isBroken: true)
             }
         }
     }
@@ -62,6 +62,8 @@ struct TakesSidebar: View {
     let rename: (TakeRow, String) -> Void
     let reveal: (TakeRow) -> Void
     let trash: (TakeRow) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dollyShot) private var shot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -70,26 +72,27 @@ struct TakesSidebar: View {
                 .foregroundStyle(Theme.muted.color)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
-            ForEach(rows) { row in
-                Group {
-                    if renaming == row.folder {
-                        rowView(row, editing: true)
-                            .background(RoundedRectangle(cornerRadius: 8)
-                                .fill(row.takeID == selected && row.takeID != nil ? Theme.active.color : .clear))
-                    } else {
-                        Button { select(row) } label: { rowView(row, editing: false) }
-                            .buttonStyle(SidebarRowStyle(selected: row.takeID == selected && row.takeID != nil))
-                            .simultaneousGesture(TapGesture(count: 2).onEnded { if !row.isBroken { renaming = row.folder } })
-                            .help(row.title)
+            if shot {
+                VStack(alignment: .leading, spacing: 2) {
+                    rowList
+                }
+                Spacer(minLength: 0)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            rowList
+                        }
+                    }
+                    .scrollIndicators(.automatic)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .onChange(of: selected) { _, target in
+                        if let target, let match = rows.first(where: { $0.takeID == target }) {
+                            proxy.scrollTo(match.id)
+                        }
                     }
                 }
-                .contextMenu { menu(row) }
-                .accessibilityLabel(row.isBroken ? row.title : "\(row.title), \(row.meta)")
-                .accessibilityActions { menu(row) }
-                // A new take fades in once per recording (motion gate: occasional, preventing a jarring change).
-                .transition(.opacity)
             }
-            Spacer(minLength: 0)
             Text(footer)
                 .font(Theme.Font.meta)
                 .foregroundStyle(Theme.muted.color)
@@ -100,7 +103,30 @@ struct TakesSidebar: View {
         .padding(.top, 4)
         .padding(.bottom, 10)
         .frame(width: Theme.Size.sidebar, alignment: .leading)
-        .animation(.easeOut(duration: Theme.Motion.stripBridge), value: rows.map(\.folder))
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.Motion.stripBridge), value: rows.map(\.folder))
+    }
+
+    @ViewBuilder private var rowList: some View {
+        ForEach(rows) { row in
+            Group {
+                if renaming == row.folder {
+                    rowView(row, editing: true)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(row.takeID == selected && row.takeID != nil ? Theme.active.color : .clear))
+                } else {
+                    Button { select(row) } label: { rowView(row, editing: false) }
+                        .buttonStyle(SidebarRowStyle(selected: row.takeID == selected && row.takeID != nil))
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { if !row.isBroken { renaming = row.folder } })
+                        .help(row.title)
+                }
+            }
+            .id(row.id)
+            .contextMenu { menu(row) }
+            .accessibilityLabel(row.isBroken ? row.title : "\(row.title), \(row.meta)")
+            .accessibilityActions { menu(row) }
+            // A new take fades in once per recording (motion gate: occasional, preventing a jarring change).
+            .transition(.opacity)
+        }
     }
 
     @ViewBuilder private func menu(_ row: TakeRow) -> some View {

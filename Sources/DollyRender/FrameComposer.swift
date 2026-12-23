@@ -18,6 +18,10 @@ public struct FrameComposer: Sendable {
     /// preview renders at twice the canvas, so they stay sharp after its scale.
     public let detail: Double
     let backdrop: CIImage
+    /// Backdrop with the static recording card shadow pre-composited once per composer.
+    let backdropWithShadow: CIImage
+    /// Static rounded-rectangle clip mask for the recording rect, built once per composer.
+    let roundedMask: CIImage
 
     /// `backdropImage` is the loaded picture when the look's background is one; without it a picture
     /// backdrop draws the default flat color.
@@ -30,7 +34,34 @@ public struct FrameComposer: Sendable {
         self.captionSize = captionSize
         self.detail = detail
         let k = min(layout.canvas.width, layout.canvas.height) / 1080
-        backdrop = Self.backdrop(look.background, canvas: CGRect(origin: .zero, size: layout.canvas), k: k, picture: backdropImage)
+        let canvas = CGRect(origin: .zero, size: layout.canvas)
+        let baseBackdrop = Self.backdrop(look.background, canvas: canvas, k: k, picture: backdropImage)
+        backdrop = baseBackdrop
+        let rect = CGRect(
+            x: layout.recordingRect.minX,
+            y: layout.canvas.height - layout.recordingRect.maxY,
+            width: layout.recordingRect.width,
+            height: layout.recordingRect.height
+        )
+        let radius = look.corners * k
+        let mask = CIFilter.roundedRectangleGenerator()
+        mask.extent = rect
+        mask.radius = Float(radius)
+        mask.color = .white
+        roundedMask = mask.outputImage ?? CIImage.empty()
+        if look.shadow > 0 {
+            let shape = CIFilter.roundedRectangleGenerator()
+            shape.extent = rect
+            shape.radius = Float(radius)
+            // 60 % is the shadow M1 drew.
+            shape.color = CIColor(red: 0, green: 0, blue: 0, alpha: 0.28 * min(look.shadow, 1) / 0.6)
+            let shadow = (shape.outputImage ?? CIImage.empty())
+                .transformed(by: CGAffineTransform(translationX: 0, y: -0.02 * rect.width))
+                .applyingGaussianBlur(sigma: 0.04 * rect.width / 2)
+            backdropWithShadow = shadow.composited(over: baseBackdrop).cropped(to: canvas)
+        } else {
+            backdropWithShadow = baseBackdrop
+        }
     }
 
     /// The composer for `take` as saved in `folder`: a missing picture falls back to the default
@@ -74,28 +105,11 @@ public struct FrameComposer: Sendable {
         let placed = source.transformed(by: CGAffineTransform(scaleX: sx, y: sy).concatenating(
             CGAffineTransform(translationX: rect.minX, y: rect.minY)))
 
-        let radius = look.corners * k
-        let mask = CIFilter.roundedRectangleGenerator()
-        mask.extent = rect
-        mask.radius = Float(radius)
-        mask.color = .white
         let rounded = placed.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: mask.outputImage ?? CIImage.empty(),
+            kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: roundedMask,
         ])
 
-        var frame = backdrop
-        if look.shadow > 0 {
-            let shape = CIFilter.roundedRectangleGenerator()
-            shape.extent = rect
-            shape.radius = Float(radius)
-            // 60 % is the shadow M1 drew.
-            shape.color = CIColor(red: 0, green: 0, blue: 0, alpha: 0.28 * min(look.shadow, 1) / 0.6)
-            let shadow = (shape.outputImage ?? CIImage.empty())
-                .transformed(by: CGAffineTransform(translationX: 0, y: -0.02 * rect.width))
-                .applyingGaussianBlur(sigma: 0.04 * rect.width / 2)
-            frame = shadow.composited(over: frame)
-        }
-        frame = rounded.composited(over: frame).cropped(to: canvasRect)
+        let frame = rounded.composited(over: backdropWithShadow).cropped(to: canvasRect)
 
         let view = layout.viewRect(camera)
         let v = ci(view)

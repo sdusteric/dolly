@@ -95,7 +95,7 @@ public struct SettingsView: View {
 
     private var general: some View {
         VStack(alignment: .leading, spacing: 16) {
-            row("Record") {
+            row("Record shortcut") {
                 Text(model.settings.hotkey.displayString)
                     .font(Theme.Font.bodyMedium)
                     .padding(.horizontal, 8)
@@ -104,7 +104,7 @@ public struct SettingsView: View {
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.border.color, lineWidth: 1))
             }
             row("Show in Shelf", note: "Shelf shows the poster of your newest export.") {
-                toggle(model.settings.showInShelf) { on in model.update { $0.showInShelf = on } }
+                toggle("Show in Shelf", model.settings.showInShelf) { on in model.update { $0.showInShelf = on } }
             }
             row("Clips", note: "Dolly saves exports for X and Threads here.") {
                 HStack(spacing: 12) {
@@ -144,7 +144,7 @@ public struct SettingsView: View {
                 }
             }
             row("Record pointer shapes") {
-                toggle(model.settings.advanced.pointerShapes) { on in model.update { $0.advanced.pointerShapes = on } }
+                toggle("Record pointer shapes", model.settings.advanced.pointerShapes) { on in model.update { $0.advanced.pointerShapes = on } }
             }
             Group {
                 if let now {
@@ -180,11 +180,11 @@ public struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private func toggle(_ on: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
+    @ViewBuilder private func toggle(_ label: String, _ on: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
         if shot {
             ShotControls.toggle(on)
         } else {
-            Toggle("", isOn: Binding(get: { on }, set: set))
+            Toggle(label, isOn: Binding(get: { on }, set: set))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(Theme.ink.color)

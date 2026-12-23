@@ -2,11 +2,23 @@ import CoreGraphics
 import CoreImage
 import DollyCore
 import Foundation
+import Synchronization
 
 /// The pointer Dolly draws in the clip (spec 4.7): black with a white outline and a soft shadow,
 /// from vector paths on a 20 x 26 unit grid. `tip` is where the hot spot sits in units.
 enum PointerArt {
+    struct Key: Hashable {
+        let shape: PointerShape
+        let unitBits: UInt64
+    }
+
+    struct Entry: @unchecked Sendable {
+        let image: CIImage
+        let tip: CGPoint
+    }
+
     static let units = CGSize(width: 22, height: 28)
+    static let cache = Mutex<[Key: Entry]>([:])
 
     static func path(_ shape: PointerShape) -> (path: CGPath, tip: CGPoint) {
         let p = CGMutablePath()
@@ -31,14 +43,30 @@ enum PointerArt {
     }
 
     /// The pointer as an image whose extent origin is 0,0, and the tip's offset in pixels from
-    /// the image's top-left. `unit` is pixels per grid unit.
+    /// the image's top-left. `unit` is pixels per grid unit. Cached by shape and unit.
     static func image(_ shape: PointerShape, unit: Double) -> (image: CIImage, tip: CGPoint)? {
+        guard unit.isFinite, unit > 0 else { return nil }
+        let normalizedShape: PointerShape = shape == .other ? .arrow : shape
+        let key = Key(shape: normalizedShape, unitBits: unit.bitPattern)
+        if let hit = cache.withLock({ $0[key] }) {
+            return (hit.image, hit.tip)
+        }
+        guard let built = draw(normalizedShape, unit: unit) else { return nil }
+        cache.withLock { stored in
+            if stored.count > 64 { stored.removeAll() }
+            stored[key] = Entry(image: built.image, tip: built.tip)
+        }
+        return built
+    }
+
+    static func draw(_ shape: PointerShape, unit: Double) -> (image: CIImage, tip: CGPoint)? {
         let pad = 4.0
         let width = Int(((units.width + 2 * pad) * unit).rounded(.up))
         let height = Int(((units.height + 2 * pad) * unit).rounded(.up))
-        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard width > 0, height > 0,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let (path, tip) = path(shape)
         // Grid units are top-left; CGContext is bottom-left.
         ctx.translateBy(x: 0, y: Double(height))

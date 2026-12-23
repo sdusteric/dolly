@@ -46,6 +46,13 @@ final class RecordingWiring {
     private var seenFront: UInt32?
     private var frontWatch: Timer?
     private var refreshingWindows = false
+    private var lastTarget: (target: TargetKind, displayID: UInt32, windowID: UInt32?, rect: CGRect, scale: Double)?
+    /// The take id of the active recording run; nil during countdown or idle.
+    private var activeRunID: UUID?
+    private var handledTakeIDs: Set<UUID> = []
+    private var suppressDelivery = false
+    private var endingRecording = false
+    private var failureShownForCurrentRun = false
 
     init(paths: DollyPaths, settings: DollyCore.Settings) {
         self.paths = paths
@@ -54,6 +61,7 @@ final class RecordingWiring {
         // onZoomNames is set once init is done; its didSet hooks it to this controller.
         controller = Self.makeController(paths: paths, settings: settings)
         builtAdvanced = settings.advanced
+        wireController()
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -63,6 +71,17 @@ final class RecordingWiring {
 
     private func forwardZoomNames() {
         controller.onZoomNames = { [weak self] id, updates in self?.onZoomNames(id, updates) }
+    }
+
+    private func wireController() {
+        forwardZoomNames()
+        controller.onRecordingStarted = { [weak self] id in
+            guard let self else { return }
+            self.activeRunID = id
+            self.countdownPanel?.orderOut(nil)
+            self.countdownPanel = nil
+            self.showStatusTimer()
+        }
     }
 
     private static func makeController(paths: DollyPaths, settings: DollyCore.Settings) -> RecordingController {
@@ -86,7 +105,7 @@ final class RecordingWiring {
         switch controller.state {
         case .idle, .failed:
             controller = Self.makeController(paths: paths, settings: settings)
-            forwardZoomNames()
+            wireController()
             builtAdvanced = settings.advanced
         default: break
         }
@@ -319,28 +338,37 @@ final class RecordingWiring {
             NSSound.beep()
             return onChoiceEnded(false)
         }
+        lastTarget = (target, displayID, windowID, rect, scale)
+        activeRunID = nil
+        failureShownForCurrentRun = false
         bar.apply(to: &plan)
         plan.nameHint = TakeName.suggestion(target: target, rect: rect, windowID: windowID, windows: windows)
         showCountdown(over: rect)
         Task {
-            let before = controller.lastTake?.id
             await controller.start(plan: plan)
             countdownPanel?.orderOut(nil)
             countdownPanel = nil
-            if case .recording = controller.state {
-                onChoiceEnded(true)
+            switch controller.state {
+            case .recording:
                 showStatusTimer()
-            } else {
-                onChoiceEnded(false)
-                // The stream stopped while it started: open the take it saved.
-                if case .idle = controller.state, let take = controller.lastTake, take.id != before { onTake(take) }
-            }
-            if case .failed(let message) = controller.state {
-                if message == RecordingController.couldNotStartMessage, !PermissionProbe.preflight() {
-                    showPermission(denied: true)
-                } else {
-                    showFailure(message)
+            case .finishing:
+                // Stopped while camera or microphone were opening; stop() or finishTimer() will deliver the take.
+                break
+            case .idle:
+                if let runID = activeRunID, let take = controller.lastTake, take.id == runID, !suppressDelivery {
+                    clearTimer()
+                    deliverIfNeeded(take)
+                } else if activeRunID == nil, !suppressDelivery {
+                    // Countdown was cancelled before recording started: bring back the stepped-aside editor.
+                    onChoiceEnded(false)
                 }
+            case .failed(let message):
+                activeRunID = nil
+                clearTimer()
+                onChoiceEnded(false)
+                reportFailureOnce(message)
+            case .countdown:
+                break
             }
         }
     }
@@ -369,18 +397,20 @@ final class RecordingWiring {
         item.button?.frame.size.width = host.fittingSize.width + 4
         item.length = host.fittingSize.width + 4
         item.button?.target = self
-        item.button?.action = #selector(stopClicked)
-        item.button?.toolTip = RecordBarModel.tooltip(elapsed: 0, shortcut: shortcut)
+        item.button?.action = #selector(statusItemClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.toolTip = RecordBarModel.tooltip(elapsed: 0, shortcut: shortcut) + " Right-click for more."
         statusItem = item
         statusHost = host
         var seconds = 0
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                guard !self.endingRecording else { return }
                 seconds += 1
                 let elapsed = Date().timeIntervalSince(self.startedAt)
                 self.statusHost?.rootView = StatusTimerView(elapsed: elapsed)
-                self.statusItem?.button?.toolTip = RecordBarModel.tooltip(elapsed: elapsed, shortcut: self.shortcut)
+                self.statusItem?.button?.toolTip = RecordBarModel.tooltip(elapsed: elapsed, shortcut: self.shortcut) + " Right-click for more."
                 // A stream that stopped on its own shows within a second; disk and length every 5 s.
                 let checkDisk = seconds % 5 == 0
                 Task {
@@ -394,28 +424,142 @@ final class RecordingWiring {
         }
     }
 
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let isContext = event?.type == .rightMouseUp
+            || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
+        if isContext, let button = statusItem?.button {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let stopItem = NSMenuItem(title: "Stop Recording", action: #selector(stopClicked), keyEquivalent: "")
+            stopItem.target = self
+            stopItem.isEnabled = !endingRecording
+            menu.addItem(stopItem)
+            menu.addItem(.separator())
+            let restartItem = NSMenuItem(title: "Start Over (Moves This Take to the Trash)", action: #selector(restartClicked), keyEquivalent: "")
+            restartItem.target = self
+            restartItem.isEnabled = lastTarget != nil && !endingRecording
+            menu.addItem(restartItem)
+            let discardItem = NSMenuItem(title: "Move Recording to Trash", action: #selector(discardClicked), keyEquivalent: "")
+            discardItem.target = self
+            discardItem.isEnabled = !endingRecording
+            menu.addItem(discardItem)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+            return
+        }
+        Task { await stop() }
+    }
+
     @objc private func stopClicked() { Task { await stop() } }
+    @objc private func restartClicked() { Task { await discardRecording(restart: true) } }
+    @objc private func discardClicked() { Task { await discardRecording(restart: false) } }
+
+    private func deliverIfNeeded(_ take: Take) {
+        guard !suppressDelivery, activeRunID == take.id else { return }
+        guard handledTakeIDs.insert(take.id).inserted else { return }
+        if handledTakeIDs.count > 64 { handledTakeIDs = [take.id] }
+        activeRunID = nil
+        onChoiceEnded(true)
+        onTake(take)
+    }
+
+    private func reportFailureOnce(_ message: String) {
+        guard !failureShownForCurrentRun else { return }
+        failureShownForCurrentRun = true
+        if message == RecordingController.couldNotStartMessage, !PermissionProbe.preflight() {
+            showPermission(denied: true)
+        } else {
+            showFailure(message)
+        }
+    }
 
     private func stop() async {
+        guard !endingRecording else { return }
+        endingRecording = true
+        statusHost?.rootView = StatusTimerView(elapsed: 0, saving: true)
+        defer { endingRecording = false }
+        let runID = activeRunID
         let take = await controller.requestStop(hostTime: HostClock().now())
-        // The 1 s ticker may have seen the stop first and already opened the take.
-        guard statusItem != nil || ticker != nil else { return }
+        let state = controller.state
+        let resolvedTake: Take? = take ?? (runID.flatMap { id in
+            controller.lastTake?.id == id ? controller.lastTake : nil
+        })
         clearTimer()
-        if let take {
-            onTake(take)
-        } else if case .failed(let message) = controller.state {
-            showFailure(message)
+        if let resolvedTake {
+            deliverIfNeeded(resolvedTake)
+        } else if case .failed(let message) = state {
+            activeRunID = nil
+            onChoiceEnded(false)
+            reportFailureOnce(message)
+        }
+    }
+
+    private func discardRecording(restart: Bool) async {
+        guard !endingRecording else { return }
+        let elapsed = Date().timeIntervalSince(startedAt)
+        if elapsed > 10 {
+            let confirm = NSAlert()
+            confirm.messageText = restart ? "Start this recording over?" : "Move this recording to the Trash?"
+            confirm.informativeText = "The \(RecordBarModel.timerText(elapsed: elapsed)) recorded so far will be moved to the Trash."
+            confirm.addButton(withTitle: "Cancel")
+            confirm.addButton(withTitle: restart ? "Start Over" : "Move to Trash")
+            NSApp.activate()
+            guard confirm.runModal() == .alertSecondButtonReturn else { return }
+        }
+        endingRecording = true
+        statusHost?.rootView = StatusTimerView(elapsed: 0, saving: true)
+        suppressDelivery = true
+        let runID = activeRunID
+        let folder = controller.recordingFolder
+        let target = lastTarget
+        defer {
+            suppressDelivery = false
+            endingRecording = false
+        }
+        let take = await controller.requestStop(hostTime: HostClock().now())
+        let discardedID = take?.id ?? runID
+        if let discardedID { handledTakeIDs.insert(discardedID) }
+        activeRunID = nil
+        clearTimer()
+        let store = TakeStore(paths: paths)
+        let folderToTrash = discardedID.map { store.folder(for: $0) } ?? folder
+        if let folderToTrash, FileManager.default.fileExists(atPath: folderToTrash.path(percentEncoded: false)) {
+            do {
+                try store.moveToTrash(folderToTrash)
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Could not move the recording to the Trash"
+                alert.informativeText = "The recording is still in ~/Movies/Dolly/Takes."
+                alert.addButton(withTitle: "OK")
+                alert.addButton(withTitle: "Show in Finder")
+                NSApp.activate()
+                if alert.runModal() == .alertSecondButtonReturn {
+                    NSWorkspace.shared.activateFileViewerSelecting([folderToTrash])
+                }
+            }
+        }
+        if restart, let target {
+            begin(target: target.target, displayID: target.displayID, windowID: target.windowID,
+                  rect: target.rect, scale: target.scale)
+        } else {
+            onChoiceEnded(false)
         }
     }
 
     /// The recording ended without the owner's stop (window closed, disk, length, sleep, an error):
     /// open the take it saved, or say why there is none.
     private func finishTimer() {
-        guard statusItem != nil || ticker != nil else { return rebuildIfNeeded() }
+        guard !suppressDelivery else { return clearTimer() }
+        let state = controller.state
+        let candidate = controller.lastTake
         clearTimer()
-        switch controller.state {
-        case .failed(let message): showFailure(message)
-        default: if let take = controller.lastTake { onTake(take) }
+        switch state {
+        case .failed(let message):
+            activeRunID = nil
+            onChoiceEnded(false)
+            reportFailureOnce(message)
+        default:
+            if let candidate { deliverIfNeeded(candidate) }
         }
     }
 
@@ -434,8 +578,16 @@ final class RecordingWiring {
         alert.informativeText = message == RecordingController.noDiskMessage
             ? "Dolly needs 2 GB free to start a recording."
             : "If a take was started, its folder in ~/Movies/Dolly/Takes keeps what was recorded."
+        alert.addButton(withTitle: "OK")
+        let hasTakes = message != RecordingController.noDiskMessage
+            && FileManager.default.fileExists(atPath: paths.takesFolder.path(percentEncoded: false))
+        if hasTakes { alert.addButton(withTitle: "Show in Finder") }
         NSApp.activate()
-        alert.runModal()
+        if hasTakes, alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(paths.takesFolder)
+        } else if !hasTakes {
+            alert.runModal()
+        }
     }
 
     // MARK: Permission

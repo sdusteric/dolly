@@ -102,10 +102,11 @@ public struct TimelineView: View {
                 .help("Add a timed privacy blur box at the playhead (B)")
                 let blurRegions = editor.take.redactionRegions
                 if !blurRegions.isEmpty {
-                    Button(blurRegions.count == 1 ? "1 Blur" : "\(blurRegions.count) Blurs") {
-                        let nextIndex = editor.selectedRedaction
-                            .flatMap { id in blurRegions.firstIndex { $0.id == id } }
-                            .map { ($0 + 1) % blurRegions.count } ?? 0
+                    let currentIdx = editor.selectedRedaction.flatMap { id in blurRegions.firstIndex { $0.id == id } }
+                    let blurLabel = currentIdx.map { "Next blur (\($0 + 1) of \(blurRegions.count))" }
+                        ?? (blurRegions.count == 1 ? "Next blur (1)" : "Next blur (\(blurRegions.count))")
+                    Button(blurLabel) {
+                        let nextIndex = currentIdx.map { ($0 + 1) % blurRegions.count } ?? 0
                         let target = blurRegions[nextIndex]
                         let range = editor.take.trim
                         editor.selectRedaction(target.id)
@@ -225,6 +226,18 @@ public struct TimelineView: View {
         for region in editor.take.speedRegions where region.speed == .cut {
             let x0 = layout.x(for: region.start), x1 = layout.x(for: region.end)
             context.fill(Path(CGRect(x: x0, y: videoRect.minY, width: x1 - x0, height: videoRect.height)), with: .color(.black.opacity(0.45)))
+        }
+        // Privacy blur ranges sit along the bottom of the Video lane so timed blurs are never hidden.
+        for region in editor.take.redactionRegions {
+            let x0 = layout.x(for: region.start), x1 = layout.x(for: region.end)
+            let w = max(x1 - x0, 6)
+            let bar = CGRect(x: x0, y: videoRect.maxY - 6, width: w, height: 5)
+            let isSelected = editor.selectedRedaction == region.id
+            context.fill(Path(roundedRect: bar, cornerRadius: 2), with: .color(.black.opacity(0.55)))
+            context.fill(
+                Path(roundedRect: bar.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 1.5),
+                with: .color(isSelected ? Theme.tape.color : .white.opacity(0.85))
+            )
         }
         let speedLane = CGRect(x: 0, y: TimelineLayout.speedLane.minY, width: size.width, height: TimelineLayout.speedLane.height)
         context.fill(Path(roundedRect: speedLane, cornerRadius: Theme.Size.controlRadius), with: .color(raised))

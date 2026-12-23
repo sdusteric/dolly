@@ -16,7 +16,7 @@ extension EditorController {
     func showExport() {
         guard screen.editor != nil, let window, window.attachedSheet == nil else { return }
         preview.pause()
-        Task { presentExport(posters: await preview.outputStills()) }
+        Task { presentExport(posters: await preview.outputStills(platePixels: CGSize(width: 480, height: 480))) }
     }
 
     private func presentExport(posters: [ShapePreset: CGImage]) {
@@ -49,11 +49,109 @@ extension EditorController {
         window.beginSheet(sheet)
     }
 
-    var isExporting: Bool { exportModel?.isExporting ?? false }
+    var isExporting: Bool { (exportModel?.isExporting ?? false) || cardExportTask != nil }
 
-    /// Quit: stops a running export and waits for it to clean up.
+    /// Quit: stops any running sheet or take-card export and waits for it to clean up.
     func stopExportForQuit() async {
+        cardExportTask?.cancel()
+        await cardExportTask?.value
         await exportModel?.stopForQuit()
+    }
+
+    func cancelCardExport() {
+        cardExportTask?.cancel()
+    }
+
+    /// One-click export from the corner TakeCard: exports the take's current shape at the saved
+    /// frame rate into the exports folder, copies the file to the pasteboard and records the export.
+    func copyTakeClip(
+        _ id: UUID,
+        onState: @escaping @MainActor (TakeCardCopyState) -> Void
+    ) {
+        // Cancel any older card export before starting a new one so its scratch folder cleans up.
+        cardExportTask?.cancel()
+        let folder = store.folder(for: id)
+        let take: Take
+        if let open = screen.editor?.take, open.id == id {
+            take = open
+        } else {
+            do {
+                take = try store.load(folder)
+            } catch {
+                onState(.failed("Could not open the take"))
+                return
+            }
+        }
+        let token = UUID()
+        cardExportToken = token
+        let plan = ExportPlan(take: take, shape: take.currentShape, fps: settings.exportFPS, folder: exportsFolder)
+        let exporter = Exporter()
+        onState(.exporting(0))
+        cardExportTask = Task { [weak self] in
+            defer {
+                if self?.cardExportToken == token {
+                    self?.cardExportTask = nil
+                    self?.cardExportToken = nil
+                }
+            }
+            let pointer = await Task.detached(priority: .userInitiated) {
+                TakeInputs.pointerPath(take: take, folder: folder)
+            }.value
+            guard !Task.isCancelled else {
+                if self?.cardExportToken == token { onState(.idle) }
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(at: plan.folder, withIntermediateDirectories: true)
+                let url = try await exporter.export(plan, takeFolder: folder, pointer: pointer) { [weak self] value in
+                    Task { @MainActor in
+                        guard let self, self.cardExportToken == token else { return }
+                        onState(.exporting(value))
+                    }
+                }
+                guard !Task.isCancelled else {
+                    if self?.cardExportToken == token { onState(.idle) }
+                    return
+                }
+                guard self?.cardExportToken == token else { return }
+                Pasteboard.copyFiles([url])
+                self?.recordCardExport(takeID: id, shape: plan.shape, url: url)
+                if self?.cardExportToken == token {
+                    self?.cardExportToken = nil
+                    self?.cardExportTask = nil
+                    onState(.copied)
+                }
+            } catch is CancellationError {
+                if self?.cardExportToken == token { onState(.idle) }
+            } catch {
+                if Task.isCancelled {
+                    if self?.cardExportToken == token { onState(.idle) }
+                    return
+                }
+                self?.log.error("copy clip failed: \(error.localizedDescription)")
+                if self?.cardExportToken == token {
+                    onState(.failed("Export failed: \(error.localizedDescription)"))
+                }
+            }
+        }
+    }
+
+    private func recordCardExport(takeID: UUID, shape: ShapePreset, url: URL) {
+        let record = ExportRecord(shape: shape, url: url, date: Date())
+        if let open = screen.editor, open.take.id == takeID {
+            open.recordExport(record)
+        } else {
+            let folder = store.folder(for: takeID)
+            do {
+                var loaded = try store.load(folder)
+                loaded.exports.append(record)
+                try store.save(loaded)
+                refreshTakes()
+            } catch {
+                log.warning("could not record export on \(takeID.uuidString): \(error.localizedDescription)")
+            }
+        }
+        exported()
     }
 
     private func chooseFolder(for model: ExportSheetModel, over sheet: NSWindow) {

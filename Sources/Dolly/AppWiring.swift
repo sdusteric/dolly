@@ -35,6 +35,8 @@ final class EditorController: NSObject, NSWindowDelegate {
     private var reloadNumber = 0
     var shelfNumber = 0
     weak var exportModel: ExportSheetModel?
+    var cardExportTask: Task<Void, Never>?
+    var cardExportToken: UUID?
     /// A failed save alerts once; the next good save clears it.
     private var saveFailureShown = false
 
